@@ -31,6 +31,19 @@ static bool running_in_qemu(void)
     return true;
 }
 
+uint32_t qemu_ram_kib(void)
+{
+    if (!running_in_qemu())
+        return 0;
+    out16(FW_CFG_SELECT, 3); /* The fixed guest RAM size, in little-endian bytes. */
+    uint32_t low = 0, high = 0;
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        low |= (uint32_t)in8(FW_CFG_DATA) << shift;
+    for (unsigned shift = 0; shift < 32; shift += 8)
+        high |= (uint32_t)in8(FW_CFG_DATA) << shift;
+    return high >= 1024 ? UINT32_MAX : (high << 22) | (low >> 10);
+}
+
 static uint32_t pci_read(uint32_t function, unsigned offset)
 {
     uint32_t address = 0x80000000u | (function << 8) | offset;

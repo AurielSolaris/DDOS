@@ -26,7 +26,7 @@ enum {
     O_DIRECTORY = 0x10000, O_NOFOLLOW = 0x20000,
 };
 
-enum task_state { FREE, RUNNABLE, WAIT_CHILD, WAIT_IO, ZOMBIE };
+enum task_state { FREE, RUNNABLE, WAIT_CHILD, WAIT_IO, WAIT_DESKTOP, ZOMBIE };
 
 struct file {
     uint32_t inode, position, flags;
@@ -40,7 +40,7 @@ struct signal_action {
 
 struct process {
     char name[20];
-    bool can_power;
+    bool can_power, desktop_member;
     struct native_space space;
     uint32_t cwd, brk, heap_start, mmap_start, mmap_end, tid_address;
     uint32_t pid, parent, group, session, status;
@@ -80,7 +80,8 @@ struct native_runtime {
     struct file files[FILE_COUNT];
     uint32_t next_pid, now, installed_kib;
     uint8_t key, ui_scale;
-    bool desktop;
+    struct process *desktop_server, *desktop_manager, *desktop_owner;
+    bool launch_manager, init, console_cr;
     struct pipe pipes[PIPE_COUNT];
     struct local_socket sockets[PIPE_COUNT];
     char tmp_name[32];
@@ -530,7 +531,7 @@ static int io_read(struct process *p, uint32_t number, uint32_t address, uint32_
     }
     if (file->volume == VFS_DEV) {
         unsigned c = console_key();
-        if (!c || (runtime->desktop && c == 27))
+        if (!c || (runtime->desktop_server && (!p->desktop_member || c == 27)))
             return file->flags & O_NONBLOCK ? -EAGAIN : BLOCKED;
         runtime->key = 0;
         *target = c == '\r' ? '\n' : c;
@@ -592,8 +593,15 @@ static int io_write(struct process *p, uint32_t number, uint32_t address, uint32
     if (file->volume == VFS_DEV) {
         if (file->inode == 4)
             return -EINVAL;
-        if (file->inode == 3)
-            print_bytes(source, size);
+        if (file->inode == 3) {
+            for (unsigned i = 0; i < size; ++i) {
+                unsigned ch = source[i];
+                if (ch == '\n' && !runtime->console_cr)
+                    platform_putc('\r');
+                platform_putc(ch);
+                runtime->console_cr = ch == '\r';
+            }
+        }
         return size;
     }
     vfs_select(file->volume);
@@ -685,7 +693,7 @@ static int mmap2(struct process *p, const struct native_frame *r)
         if (!file || file->volume != VFS_DEV || file->inode != 4 || !fb)
             return -ENODEV;
         if (p->space.fb_access || r->ebx || r->ecx != fb->size ||
-            (r->ebp && (!fb->shadow || r->ebp != fb->size / NATIVE_PAGE || !runtime->desktop || p != &runtime->tasks[0])) ||
+            (r->ebp && (!fb->shadow || r->ebp != fb->size / NATIVE_PAGE || p != runtime->desktop_server)) ||
             r->esi != 1 || (r->edx != 1 && r->edx != 3))
             return -EINVAL;
         if ((file->flags & 3) == 1 || (r->edx == 3 && (file->flags & 3) != 2))
@@ -741,6 +749,60 @@ static int path_info(struct process *p, struct vfs_path route, struct ext2_inode
         return 0;
     }
     return -ENOENT;
+}
+
+static int current_directory(struct process *p, uint32_t address, uint32_t size)
+{
+    char path[256], name[256];
+    unsigned start = sizeof(path) - 1;
+    path[start] = 0;
+    enum volume volume = p->cwd_volume;
+    if (volume == VFS_DEV || volume == VFS_TMP) {
+        start -= 4;
+        copy((uint8_t *)path + start, (const uint8_t *)(volume == VFS_DEV ? "/dev" : "/tmp"), 4);
+    } else {
+        if (!vfs_ext2(volume) || !vfs_select(volume))
+            return -ENOENT;
+        uint32_t directory = p->cwd;
+        while (directory != EXT2_ROOT) {
+            struct ext2_inode parent, entry;
+            if (ext2_lookup(directory, "..", &parent) != EXT2_OK || parent.number == directory)
+                return -ENOENT;
+            uint32_t position = 0;
+            do {
+                if (ext2_next(&parent, &position, name, &entry) != EXT2_OK)
+                    return -ENOENT;
+            } while (entry.number != directory || same(name, ".") || same(name, ".."));
+            unsigned length = 0;
+            while (name[length])
+                ++length;
+            if (length + 1 > start)
+                return -ENAMETOOLONG;
+            start -= length;
+            copy((uint8_t *)path + start, (const uint8_t *)name, length);
+            path[--start] = '/';
+            directory = parent.number;
+        }
+        if (!path[start])
+            path[--start] = '/';
+        if (vfs_resolve(path + start, volume, true).volume != volume) {
+            if (start < 3)
+                return -ENAMETOOLONG;
+            path[--start] = ':';
+            path[--start] = 'A' + volume;
+            path[--start] = '/';
+        }
+    }
+    unsigned length = sizeof(path) - start;
+    if (!size)
+        return -EINVAL;
+    if (length > size)
+        return -ERANGE;
+    uint8_t *out = user(p, address, length, true);
+    if (!out)
+        return -EFAULT;
+    copy(out, (const uint8_t *)path + start, length);
+    return length;
 }
 
 static int store_stat(struct process *p, uint32_t address, enum volume volume,
@@ -1148,7 +1210,8 @@ static int wait_child(struct process *parent)
 {
     const struct native_frame *r = &parent->space.frame;
     int target = r->ebx;
-    if ((target <= 0 && target != -1) || (r->edx & ~1u))
+    /* WUNTRACED is accepted because the runtime has no stopped tasks. */
+    if ((target <= 0 && target != -1) || (r->edx & ~3u))
         return -EINVAL;
     uint8_t *status = r->ecx ? user(parent, r->ecx, 4, true) : 0;
     uint8_t *usage = r->esi ? user(parent, r->esi, 72, true) : 0;
@@ -1202,14 +1265,14 @@ static void finish_task(struct process *p, unsigned status)
     }
 }
 
-static unsigned fd_events(struct file *file)
+static unsigned fd_events(const struct process *p, struct file *file)
 {
     if (!file)
         return POLLNVAL;
     unsigned events = (file->flags & 3) != 1 ? POLLIN : 0;
     events |= (file->flags & 3) ? POLLOUT : 0;
     if (file->volume == VFS_DEV && events & POLLIN) {
-        if (file->inode == 3 && !console_key())
+        if (file->inode == 3 && ((runtime->desktop_server && !p->desktop_member) || !console_key()))
             events &= ~POLLIN;
         if (file->inode == MOUSE_NODE && !platform_mouse_pending())
             events &= ~POLLIN;
@@ -1251,7 +1314,7 @@ static int poll_files(struct process *p, const struct native_frame *r)
     for (unsigned i = 0; i < r->ecx; ++i, array += 8) {
         int32_t number = read32(array);
         unsigned events = read16(array + 4) | POLLERR | POLLHUP | POLLNVAL;
-        unsigned active = number < 0 ? 0 : fd_events(fd(p, number)) & events;
+        unsigned active = number < 0 ? 0 : fd_events(p, fd(p, number)) & events;
         write16(array + 6, active);
         ready += !!active;
     }
@@ -1275,7 +1338,7 @@ static int select_files(struct process *p, const struct native_frame *r)
         for (unsigned number = 0; number < r->ebx; ++number) {
             if (!(wanted & (1u << number)))
                 continue;
-            unsigned ready = fd_events(fd(p, number));
+            unsigned ready = fd_events(p, fd(p, number));
             if (ready & POLLNVAL)
                 return -EBADF;
             if (ready & modes[i]) {
@@ -1629,16 +1692,45 @@ static int legacy_socket_call(struct process *p, unsigned op, unsigned address)
     return local_socket_call(p, op, args);
 }
 
-static int framebuffer_ioctl(struct process *p, const struct native_frame *r)
+static int console_ioctl(struct process *p, const struct native_frame *r)
+{
+    if (r->ecx == 0x5413) { /* TIOCGWINSZ */
+        uint8_t *out = user(p, r->edx, 8, true);
+        if (!out)
+            return -EFAULT;
+        const struct native_fb *fb = native_framebuffer();
+        write16(out, fb ? fb->height / 16 : 25);
+        write16(out + 2, fb ? fb->width / 8 : 80);
+        write16(out + 4, fb ? fb->width : 0);
+        write16(out + 6, fb ? fb->height : 0);
+        return 0;
+    }
+    if (r->ecx == 0x5401) { /* TCGETS, Linux i386 kernel termios */
+        uint8_t *out = user(p, r->edx, 36, true);
+        if (!out)
+            return -EFAULT;
+        zero(out, 36);
+        write32(out, 0x100); /* ICRNL */
+        write32(out + 4, 5); /* OPOST | ONLCR */
+        write32(out + 8, 0x30); /* CS8 */
+        out[23] = 1; /* c_cc[VMIN] */
+        return 0;
+    }
+    return -ENOTTY;
+}
+
+static int device_ioctl(struct process *p, const struct native_frame *r)
 {
     struct file *file = fd(p, r->ebx);
     if (!file)
         return -EBADF;
+    if (file->volume == VFS_DEV && file->inode == 3)
+        return console_ioctl(p, r);
     const struct native_fb *fb = native_framebuffer();
     if (file->volume != VFS_DEV || file->inode != 4 || !fb)
         return -ENOTTY;
     if (r->ecx == DDOS_FB_PRESENT) {
-        if (p != &runtime->tasks[0] || !(p->space.fb_access & NATIVE_FB_SHADOW))
+        if (p != runtime->desktop_server || !(p->space.fb_access & NATIVE_FB_SHADOW))
             return -EACCES;
         const uint8_t *area = user(p, r->edx, 16, false);
         if (!area)
@@ -1691,7 +1783,7 @@ static int desktop_status(struct process *caller, uint32_t address)
 
     zero(&status, sizeof(status));
     status.installed_kib = runtime->installed_kib;
-    status.task_capacity_kib = (runtime->desktop ? DDOS_X86_IMAGE_PAGES : TASKS * NATIVE_PAGES) * (NATIVE_PAGE / 1024);
+    status.task_capacity_kib = (TASKS * NATIVE_PAGES + (runtime->desktop_server ? NATIVE_MAX_PAGES - NATIVE_PAGES : 0)) * (NATIVE_PAGE / 1024);
     status.uptime_seconds = runtime->now / 1000;
     const struct native_fb *fb = native_framebuffer();
     if (fb) {
@@ -1715,10 +1807,13 @@ static int desktop_status(struct process *caller, uint32_t address)
     return 0;
 }
 
+static int start_desktop(struct process *owner);
+
 static int syscall(struct process *p)
 {
     struct native_frame *r = &p->space.frame;
     switch (r->eax) {
+    case DDOS_DESKTOP_START: return start_desktop(p);
     case DDOS_GET_STATUS: return desktop_status(p, r->ebx);
     case DDOS_GET_GRAPHICS: {
         uint8_t *out = user(p, r->ebx, sizeof(runtime->graphics), true);
@@ -1816,6 +1911,7 @@ static int syscall(struct process *p)
     case 114: return wait_child(p);
     case 39: case 296: return make_directory(p, r);
     case 10: case 38: case 40: case 301: case 302: case 353: return change_entry(p, r);
+    case 183: return current_directory(p, r->ebx, r->ecx);
     case 220: return directory_entries(p, r->ebx, r->ecx, r->edx);
     case 45: return set_brk(p, r->ebx);
     case 42: return make_pipe(p, r->ebx, 0);
@@ -1825,7 +1921,7 @@ static int syscall(struct process *p)
         return to == FD_COUNT ? -EMFILE : duplicate_fd(p, r->ebx, to, false);
     }
     case 63: return duplicate_fd(p, r->ebx, r->ecx, false);
-    case 54: return framebuffer_ioctl(p, r);
+    case 54: return device_ioctl(p, r);
     case 55: case 221: return file_control(p, r);
     case 91: {
         uint32_t address = r->ebx, length = r->ecx;
@@ -1938,36 +2034,111 @@ static void dispatch(struct process *p)
         p->state = RUNNABLE;
 }
 
-static int desktop_task(struct process *server, unsigned slot, const char *path)
+static int desktop_task(struct process *parent, const char *path, bool server,
+                        bool can_power, struct process **out)
 {
+    unsigned slot = 0;
+    while (slot < TASKS && runtime->tasks[slot].state != FREE)
+        ++slot;
+    if (slot == TASKS || runtime->next_pid == 0x7fffffffu)
+        return -EAGAIN;
     struct process *child = &runtime->tasks[slot];
-    child->cwd = server->cwd;
-    child->cwd_volume = server->cwd_volume;
+    zero(child, sizeof(*child));
+    child->cwd = parent->cwd;
+    child->cwd_volume = parent->cwd_volume;
     child->pid = runtime->next_pid++;
-    child->parent = server->pid;
-    child->session = server->session;
-    child->group = server->group;
+    child->parent = parent->pid;
+    child->session = parent->session;
+    child->group = parent->group;
+    child->desktop_member = true;
     for (unsigned i = 0; i < 3; ++i) {
-        struct file *file = fd(server, i);
+        struct file *file = fd(parent, i);
         if (file) {
             ++file->refs;
-            child->files[i] = server->files[i];
+            child->files[i] = parent->files[i];
         }
     }
-    native_space_init(&child->space, slot, false);
+    native_space_init(&child->space, slot, server);
     int error = exec_image(child, path, 0, 0);
-    if (!error) {
-        child->can_power = slot == 2 && same(path, "/bin/taskbar");
-        child->state = RUNNABLE;
-    } else {
+    if (error) {
         for (unsigned i = 0; i < 3; ++i)
             close_fd(child, i);
+        return error;
     }
-    return error;
+    child->can_power = can_power;
+    child->state = RUNNABLE;
+    if (out)
+        *out = child;
+    return 0;
+}
+
+static int start_desktop(struct process *owner)
+{
+    if (!runtime->init || !native_framebuffer())
+        return -ENODEV;
+    if (runtime->desktop_server)
+        return -EBUSY;
+    int result = desktop_task(owner, "/bin/nano-X", true, false, &runtime->desktop_server);
+    if (result)
+        return result;
+    owner->state = WAIT_DESKTOP;
+    runtime->desktop_owner = owner;
+    runtime->launch_manager = true;
+    runtime->key = 0;
+    return RESUMED;
+}
+
+static int desktop_step(const char *app)
+{
+    struct process *server = runtime->desktop_server;
+    if (console_key() == 27)
+        return 1;
+    if (server->state == ZOMBIE || (runtime->desktop_manager &&
+                                    runtime->desktop_manager->state == ZOMBIE))
+        return -EIO;
+    if (!runtime->launch_manager)
+        return 0;
+    for (unsigned i = 0; i < FD_COUNT; ++i) {
+        const struct file *file = fd(server, i);
+        if (!file || file->volume != VFS_SOCKET)
+            continue;
+        const struct local_socket *listener = &runtime->sockets[file->inode - 1];
+        if (!listener->live || !listener->backlog || !same(listener->name, "/tmp/.nano-X"))
+            continue;
+        int result = desktop_task(server, "/bin/nanowm", false, false, &runtime->desktop_manager);
+        if (result)
+            return result;
+        result = desktop_task(server, "/bin/taskbar", false, true, 0);
+        if (result && result != -ENOENT)
+            return result;
+        if (app && (result = desktop_task(server, app, false, false, 0)))
+            return result;
+        runtime->launch_manager = false;
+        break;
+    }
+    return 0;
+}
+
+static void stop_desktop(int result)
+{
+    struct process *owner = runtime->desktop_owner;
+    for (unsigned i = 0; i < TASKS; ++i) {
+        struct process *task = &runtime->tasks[i];
+        if (task->desktop_member && task->state != FREE && task->state != ZOMBIE)
+            finish_task(task, 0);
+    }
+    for (unsigned i = 0; i < TASKS; ++i)
+        if (runtime->tasks[i].desktop_member)
+            runtime->tasks[i].state = FREE;
+    runtime->desktop_server = runtime->desktop_manager = runtime->desktop_owner = 0;
+    runtime->key = 0;
+    platform_clear();
+    owner->space.frame.eax = result < 0 ? result : 0;
+    owner->state = RUNNABLE;
 }
 
 static void native_session(uint32_t directory, const char *path, bool quiet, bool desktop,
-                           const char *desktop_app)
+                           const char *desktop_app, bool init)
 {
     runtime = native_init();
     if (!runtime) {
@@ -1976,7 +2147,7 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
         return;
     }
     zero(runtime, sizeof(*runtime));
-    runtime->desktop = desktop;
+    runtime->init = init;
     runtime->ui_scale = DDOS_SCALE_DEFAULT;
     copy((uint8_t *)runtime->ui_font, (const uint8_t *)DDOS_DEFAULT_FONT, sizeof(DDOS_DEFAULT_FONT));
     runtime->installed_kib = platform_ram_kib();
@@ -1987,17 +2158,23 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
         ? DDOS_RENDER_SSE2 : DDOS_RENDER_SOFTWARE;
     struct process *initial = &runtime->tasks[0];
     initial->cwd = directory;
-    initial->cwd_volume = VFS_D;
-    initial->session = initial->group = initial->pid = 2;
+    initial->cwd_volume = init ? VFS_B : VFS_D;
+    initial->pid = init ? 1 : 2;
+    if (!init)
+        initial->session = initial->group = initial->pid;
     initial->state = RUNNABLE;
-    runtime->next_pid = 3;
+    runtime->next_pid = initial->pid + 1;
     for (unsigned i = 0; i < 3; ++i) {
         runtime->files[i] = (struct file){3, 0, i != 0, VFS_DEV, 1};
         initial->files[i] = i + 1;
     }
     native_space_init(&initial->space, 0, desktop);
     int status = exec_image(initial, path, 0, 0);
-    bool launch_manager = desktop && !status;
+    if (desktop) {
+        initial->desktop_member = true;
+        runtime->desktop_server = initial;
+        runtime->launch_manager = !status;
+    }
     if (desktop && !desktop_app && status == -ENOENT) {
         path = "/bin/nanowm";
         status = exec_image(initial, path, 0, 0);
@@ -2014,32 +2191,17 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
     native_clock_start();
     unsigned slot = 0;
     while (initial->state != ZOMBIE) {
-        if (desktop && console_key() == 27)
-            return;
-        if (launch_manager) {
-            for (unsigned i = 0; i < PIPE_COUNT; ++i) {
-                const struct local_socket *listener = &runtime->sockets[i];
-                if (!listener->live || !listener->backlog || !same(listener->name, "/tmp/.nano-X"))
-                    continue;
-                if (desktop_task(initial, 1, "/bin/nanowm")) {
-                    print("Cannot load /bin/nanowm\r\n");
+        if (runtime->desktop_server) {
+            int result = desktop_step(desktop_app);
+            if (result) {
+                if (!runtime->desktop_owner) {
+                    if (result < 0)
+                        print("Desktop stopped unexpectedly\r\n");
                     return;
                 }
-                int bar = desktop_task(initial, 2, "/bin/taskbar");
-                if (bar && bar != -ENOENT)
-                    print("Cannot load /bin/taskbar\r\n");
-                if (desktop_app && desktop_task(initial, 3, desktop_app)) {
-                    print("Cannot load ");
-                    print(desktop_app);
-                    print("\r\n");
-                    return;
-                }
-                launch_manager = false;
-                break;
+                stop_desktop(result);
             }
         }
-        if (desktop && runtime->tasks[1].state == ZOMBIE)
-            return;
         runtime->now = native_millis();
         bool waiting = false;
         for (unsigned i = 0; i < TASKS; ++i) {
@@ -2113,7 +2275,18 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
 
 void native_start(uint32_t directory, const char *path, bool quiet)
 {
-    native_session(directory, path, quiet, false, 0);
+    native_session(directory, path, quiet, false, 0, false);
+    native_clock_stop();
+}
+
+void native_init_session(void)
+{
+    struct ext2_inode shell;
+    if (!vfs_select(VFS_B) || ext2_lookup(EXT2_ROOT, "/bin/sh", &shell) != EXT2_OK) {
+        print("Runit requires BusyBox /bin/sh on B:\r\n");
+        return;
+    }
+    native_session(EXT2_ROOT, "/bin/runit", false, false, 0, true);
     native_clock_stop();
 }
 
@@ -2124,7 +2297,7 @@ void native_desktop(uint32_t directory, const char *app)
         return;
     }
     print("Starting NanoWM. Press Esc to return to DDOS.\r\n");
-    native_session(directory, "/bin/nano-X", false, true, app);
+    native_session(directory, "/bin/nano-X", false, true, app, false);
     native_clock_stop();
     platform_clear();
 }

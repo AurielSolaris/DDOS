@@ -5,7 +5,8 @@ root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 reference="$root/.ref/microwindows"
 build_dir="$root/build"
 revision="$(git -C "$reference" rev-parse --short HEAD)"
-source_dir="$build_dir/microwindows-src-lf-$revision"
+# Generated dependency files contain host paths and cannot move between hosts.
+source_dir="$build_dir/microwindows-src-lf-$(uname -s)-$revision"
 if [ ! -f "$source_dir/src/Makefile" ]; then
     mkdir -p "$source_dir"
     git -c core.autocrlf=false -c core.eol=lf -C "$reference" archive HEAD | tar -xf - -C "$source_dir" --exclude=README --exclude="*.ttf"
@@ -102,7 +103,7 @@ clang -target i686-unknown-linux-musl --sysroot="$sysroot" -Os -Iinclude -Inanox
     -c demos/nanox/nanowm.c -o bin/nanowm.o
 clang -target i686-unknown-linux-musl --sysroot="$sysroot" --gcc-install-dir="$gcc_install_dir" \
     -fuse-ld=lld -static bin/nanowm.o lib/libnano-X.a -lm -o bin/nanowm
-for app in taskbar calculator system_apps file_manager notepad snake; do
+for app in taskbar calculator system_apps file_manager notepad snake calendar desktop; do
     source="$root/user/desktop/$app.c"
     if command -v cygpath >/dev/null 2>&1; then
         source="$(cygpath -m "$source")"
@@ -112,11 +113,12 @@ for app in taskbar calculator system_apps file_manager notepad snake; do
     clang -target i686-unknown-linux-musl --sysroot="$sysroot" --gcc-install-dir="$gcc_install_dir" \
         -fuse-ld=lld -static "bin/$app.o" lib/libnano-X.a -lm -o "bin/$app"
 done
+cp bin/calendar bin/clock
 cp bin/system_apps bin/settings
 cp bin/system_apps bin/task_mgr
 output="$build_dir/microwindows"
 mkdir -p "$output"
-for name in nano-X nanowm taskbar calculator settings task_mgr file_manager notepad snake; do
+for name in nano-X nanowm taskbar calculator settings task_mgr file_manager notepad snake calendar clock desktop; do
     cp "bin/$name" "$output/$name"
     llvm-strip "$output/$name"
 done

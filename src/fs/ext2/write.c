@@ -11,7 +11,16 @@ static uint8_t group[BLOCK] EXT2_WORKSPACE;
 static uint8_t block_bits[BLOCK] EXT2_WORKSPACE;
 static uint8_t inode_bits[BLOCK] EXT2_WORKSPACE;
 static uint8_t contents[BLOCK] EXT2_WORKSPACE;
-static unsigned bitmap_block, bitmap_inode, first_data;
+static uint32_t cached_group, pending[3];
+static unsigned pending_count, cached_free;
+static bool blocks_dirty;
+
+struct allocation_group {
+    uint32_t descriptor, start, end, bitmap, inode_bitmap, first_data;
+    unsigned offset;
+};
+
+static struct allocation_group block_layout;
 
 static unsigned record_size(unsigned name)
 {
@@ -34,13 +43,15 @@ static bool used(const uint8_t *bitmap, unsigned index)
     return (bitmap[index / 8] & (1u << (index % 8))) != 0;
 }
 
-static unsigned allocate(uint8_t *bitmap, unsigned first, unsigned count)
+static unsigned find_free(const uint8_t *bitmap, unsigned first, unsigned count)
 {
     for (unsigned i = first; i < count; ++i) {
-        if (!used(bitmap, i)) {
-            bitmap[i / 8] |= 1u << (i % 8);
-            return i + 1;
+        if (bitmap[i / 8] == 0xff) {
+            i |= 7;
+            continue;
         }
+        if (!used(bitmap, i))
+            return i + 1;
     }
     return 0;
 }
@@ -56,8 +67,9 @@ struct dir_slot {
     bool fresh;
 };
 
-static uint32_t claim_block(int *delta);
-static bool commit_counts(int delta);
+static uint32_t claim_block(unsigned preferred, int *delta);
+static bool allocated_block(uint32_t block);
+static bool commit_claims(void);
 static void clear_block(uint8_t *buffer);
 
 static enum ext2_result find_slot(const struct ext2_inode *parent,
@@ -69,8 +81,7 @@ static enum ext2_result find_slot(const struct ext2_inode *parent,
         return EXT2_READ_ONLY;
     for (uint32_t logical = 0; logical < parent->size / BLOCK; ++logical) {
         uint32_t block;
-        if (!ext2_map_block(parent, logical, &block) || block < first_data ||
-            !used(block_bits, block - 1) || !ext2_read_block(block, contents))
+        if (!ext2_map_block(parent, logical, &block) || !allocated_block(block) || !ext2_read_block(block, contents))
             return EXT2_IO;
         for (unsigned offset = 0; offset < BLOCK;) {
             unsigned size, name;
@@ -91,7 +102,7 @@ static enum ext2_result find_slot(const struct ext2_inode *parent,
     }
     if (parent->size / BLOCK >= DIRECT)
         return EXT2_FULL;
-    uint32_t block = claim_block(delta);
+    uint32_t block = claim_block((parent->number - 1) / ext2_volume.inodes_per_group, delta);
     if (!block)
         return EXT2_FULL;
     *slot = (struct dir_slot){0, BLOCK, 0, block, true};
@@ -154,19 +165,112 @@ static bool adjust_links(uint32_t number, int delta)
     return ext2_write_block(table, contents);
 }
 
+static bool backup_group(unsigned index)
+{
+    if (index <= 1 || !ext2_volume.sparse_super)
+        return true;
+    for (unsigned base = 3; base <= 7; base += 2) {
+        unsigned power = index;
+        while (power % base == 0)
+            power /= base;
+        if (power == 1)
+            return true;
+    }
+    return false;
+}
+
+/* Writable DDOS volumes put each bitmap and inode table inside its group. */
+static bool read_group(unsigned index, struct allocation_group *layout)
+{
+    if (index >= ext2_volume.groups)
+        return false;
+    enum { DESCRIPTORS = BLOCK / 32 };
+    layout->descriptor = GROUP + index / DESCRIPTORS;
+    layout->offset = index % DESCRIPTORS * 32;
+    layout->start = 1 + index * ext2_volume.blocks_per_group;
+    layout->end = layout->start + ext2_volume.blocks_per_group;
+    if (layout->end > ext2_volume.blocks)
+        layout->end = ext2_volume.blocks;
+    layout->bitmap = layout->start;
+    if (backup_group(index))
+        layout->bitmap += 1 + (ext2_volume.groups + DESCRIPTORS - 1) / DESCRIPTORS;
+    layout->inode_bitmap = layout->bitmap + 1;
+    layout->first_data = layout->bitmap + 2 + (ext2_volume.inodes_per_group + 7) / 8;
+    if (layout->first_data > layout->end || !ext2_read_block(layout->descriptor, group))
+        return false;
+    const uint8_t *descriptor = group + layout->offset;
+    return read32(descriptor) == layout->bitmap &&
+           read32(descriptor + 4) == layout->inode_bitmap &&
+           read32(descriptor + 8) == layout->bitmap + 2;
+}
+
 static bool load_allocation(void)
 {
-    if (!ext2_read_block(SUPER, super) || !ext2_read_block(GROUP, group))
+    cached_group = UINT32_MAX;
+    pending_count = 0;
+    blocks_dirty = false;
+    return ext2_read_block(SUPER, super);
+}
+
+static bool flush_blocks(void)
+{
+    if (!blocks_dirty)
+        return true;
+    struct allocation_group layout;
+    if (!read_group(cached_group, &layout))
         return false;
-    bitmap_block = read32(group);
-    bitmap_inode = read32(group + 4);
-    unsigned table = read32(group + 8);
-    first_data = table + (ext2_volume.inodes + 7) / 8;
-    return bitmap_block == 3 && bitmap_inode == 4 && table == 5 &&
-           first_data < ext2_volume.blocks &&
-           ext2_volume.inodes == ext2_volume.inodes_per_group &&
-           ext2_read_block(bitmap_block, block_bits) &&
-           ext2_read_block(bitmap_inode, inode_bits);
+    write16(group + layout.offset + 12, cached_free);
+    if (!ext2_write_block(layout.bitmap, block_bits) || !ext2_write_block(layout.descriptor, group))
+        return false;
+    blocks_dirty = false;
+    return true;
+}
+
+static uint32_t find_inode(unsigned preferred)
+{
+    if (!read32(super + 16))
+        return 0;
+    for (unsigned step = 0; step < ext2_volume.groups; ++step) {
+        unsigned index = (preferred + step) % ext2_volume.groups;
+        struct allocation_group layout;
+        if (!read_group(index, &layout))
+            return 0;
+        if (!read16(group + layout.offset + 14))
+            continue;
+        if (!ext2_read_block(layout.inode_bitmap, inode_bits))
+            return 0;
+        unsigned start = index * ext2_volume.inodes_per_group;
+        unsigned count = ext2_volume.inodes - start;
+        if (count > ext2_volume.inodes_per_group)
+            count = ext2_volume.inodes_per_group;
+        unsigned local = find_free(inode_bits, index ? 0 : 10, count);
+        if (local)
+            return start + local;
+    }
+    return 0;
+}
+
+static bool update_inode_bitmap(uint32_t number, bool claim, bool directory)
+{
+    unsigned index = (number - 1) / ext2_volume.inodes_per_group;
+    unsigned bit = (number - 1) % ext2_volume.inodes_per_group;
+    struct allocation_group layout;
+    if (!read_group(index, &layout) || !ext2_read_block(layout.inode_bitmap, inode_bits) ||
+        used(inode_bits, bit) == claim)
+        return false;
+    uint8_t *descriptor = group + layout.offset;
+    unsigned free = read16(descriptor + 14), directories = read16(descriptor + 16);
+    if ((claim && (!free || !read32(super + 16))) ||
+        (!claim && directory && !directories))
+        return false;
+    inode_bits[bit / 8] ^= 1u << (bit % 8);
+    int delta = claim ? -1 : 1;
+    write32(super + 16, read32(super + 16) + delta);
+    write16(descriptor + 14, free + delta);
+    if (directory)
+        write16(descriptor + 16, directories - delta);
+    return ext2_write_block(layout.inode_bitmap, inode_bits) &&
+           ext2_write_block(layout.descriptor, group);
 }
 
 static bool begin_write(void)
@@ -179,7 +283,7 @@ static bool begin_write(void)
 
 static bool finish_write(void)
 {
-    if (!block_flush(ext2_volume.device))
+    if (!flush_blocks() || !block_flush(ext2_volume.device))
         return false;
     write16(super + 58, EXT2_VALID);
     ext2_volume.writable = ext2_write_block(SUPER, super) && block_flush(ext2_volume.device);
@@ -245,10 +349,11 @@ enum ext2_result ext2_create(uint32_t cwd, const char *path, const uint8_t *sour
     result = find_slot(&parent, length, &slot, &delta);
     if (result != EXT2_OK)
         return result;
-    unsigned inode = allocate(inode_bits, 10, ext2_volume.inodes);
+    unsigned preferred = (parent.number - 1) / ext2_volume.inodes_per_group;
+    unsigned inode = find_inode(preferred);
     bool needs_block = directory || size;
-    unsigned block = needs_block ? claim_block(&delta) : 0;
-    if (!inode || (needs_block && !block) || !read32(super + 16) || !read16(group + 14))
+    unsigned block = needs_block ? claim_block(preferred, &delta) : 0;
+    if (!inode || (needs_block && !block))
         return EXT2_FULL;
 
     if (!begin_write())
@@ -269,17 +374,9 @@ enum ext2_result ext2_create(uint32_t cwd, const char *path, const uint8_t *sour
             return EXT2_IO;
     }
 
-    if (!store_inode(inode, block, size, directory) || !ext2_write_block(bitmap_inode, inode_bits))
-        return EXT2_IO;
-    write32(super + 16, read32(super + 16) - 1);
-    write16(group + 14, read16(group + 14) - 1);
-    if (directory) {
-        if (!adjust_links(parent.number, 1))
-            return EXT2_IO;
-        write16(group + 16, read16(group + 16) + 1);
-    }
-
-    if (!(delta ? commit_counts(delta) : ext2_write_block(GROUP, group)) ||
+    if (!commit_claims() || !store_inode(inode, block, size, directory) ||
+        !update_inode_bitmap(inode, true, directory) ||
+        (directory && !adjust_links(parent.number, 1)) ||
         !publish_entry(&parent, &slot, inode, name, length, directory))
         return EXT2_IO;
     return finish_write() ? EXT2_OK : EXT2_IO;
@@ -289,38 +386,103 @@ enum ext2_result ext2_create(uint32_t cwd, const char *path, const uint8_t *sour
 
 static uint8_t pointers[2][BLOCK] EXT2_WORKSPACE;
 
-static bool allocated_block(uint32_t block)
+static bool select_block_group(unsigned index, struct allocation_group *layout)
 {
-    return block >= first_data && block < ext2_volume.blocks && used(block_bits, block - 1);
+    if (index != cached_group) {
+        if (!flush_blocks() || !read_group(index, &block_layout))
+            return false;
+        cached_group = UINT32_MAX;
+        if (!ext2_read_block(block_layout.bitmap, block_bits))
+            return false;
+        cached_free = read16(group + block_layout.offset + 12);
+        cached_group = index;
+    }
+    *layout = block_layout;
+    return true;
 }
 
-static uint32_t claim_block(int *delta)
+static bool block_bit(uint32_t block, unsigned *bit)
 {
-    if ((int)read16(group + 12) + *delta <= 0 || (int)read32(super + 12) + *delta <= 0)
+    if (!block || block >= ext2_volume.blocks)
+        return false;
+    unsigned index = (block - 1) / ext2_volume.blocks_per_group;
+    struct allocation_group layout;
+    if (!select_block_group(index, &layout) || block < layout.first_data)
+        return false;
+    *bit = block - layout.start;
+    return true;
+}
+
+static bool allocated_block(uint32_t block)
+{
+    unsigned bit;
+    return block_bit(block, &bit) && used(block_bits, bit);
+}
+
+static uint32_t claim_block(unsigned preferred, int *delta)
+{
+    if (pending_count == sizeof(pending) / sizeof(pending[0]) ||
+        read32(super + 12) <= pending_count)
         return 0;
-    uint32_t block = allocate(block_bits, first_data - 1, ext2_volume.blocks - 1);
-    if (block)
-        --*delta;
-    return block;
+    for (unsigned step = 0; step < ext2_volume.groups; ++step) {
+        unsigned index = (preferred + step) % ext2_volume.groups;
+        struct allocation_group layout;
+        if (!read_group(index, &layout))
+            return 0;
+        if (!read16(group + layout.offset + 12))
+            continue;
+        if (!select_block_group(index, &layout))
+            return 0;
+        for (unsigned first = layout.first_data - layout.start; first < layout.end - layout.start;) {
+            unsigned local = find_free(block_bits, first, layout.end - layout.start);
+            if (!local)
+                break;
+            uint32_t block = layout.start + local - 1;
+            bool reserved = false;
+            for (unsigned i = 0; i < pending_count; ++i)
+                reserved |= pending[i] == block;
+            if (!reserved) {
+                pending[pending_count++] = block;
+                --*delta;
+                return block;
+            }
+            first = local;
+        }
+    }
+    return 0;
+}
+
+static bool change_block(uint32_t block, bool claim)
+{
+    unsigned bit;
+    if (!block_bit(block, &bit) || used(block_bits, bit) == claim)
+        return false;
+    if ((claim && (!cached_free || !read32(super + 12))) ||
+        (!claim && cached_free >= block_layout.end - block_layout.first_data))
+        return false;
+    block_bits[bit / 8] ^= 1u << (bit % 8);
+    blocks_dirty = true;
+    int delta = claim ? -1 : 1;
+    cached_free += delta;
+    write32(super + 12, read32(super + 12) + delta);
+    return true;
 }
 
 static bool free_block(uint32_t block, int *delta)
 {
-    if (!allocated_block(block))
+    if (!change_block(block, false))
         return false;
-    unsigned bit = block - 1;
-    block_bits[bit / 8] &= ~(1u << (bit % 8));
     ++*delta;
     return true;
 }
 
-static bool commit_counts(int delta)
+static bool commit_claims(void)
 {
-    if (!delta)
-        return true;
-    write32(super + 12, read32(super + 12) + delta);
-    write16(group + 12, read16(group + 12) + delta);
-    return ext2_write_block(bitmap_block, block_bits) && ext2_write_block(GROUP, group);
+    for (unsigned i = 0; i < pending_count; ++i) {
+        if (!change_block(pending[i], true))
+            return false;
+    }
+    return flush_blocks();
 }
 
 static void clear_block(uint8_t *buffer)
@@ -387,6 +549,7 @@ enum ext2_result ext2_write_chunk(const struct ext2_inode *file, uint32_t positi
     uint32_t tables[2];
     unsigned levels = 0;
     int delta = 0;
+    unsigned preferred = (file->number - 1) / ext2_volume.inodes_per_group;
     if (size) {
         if (new_size < file->size)
             new_size = file->size;
@@ -404,7 +567,7 @@ enum ext2_result ext2_write_chunk(const struct ext2_inode *file, uint32_t positi
                     if (!allocated_block(block) || !ext2_read_block(block, entries))
                         return EXT2_IO;
                 } else {
-                    block = claim_block(&delta);
+                    block = claim_block(preferred, &delta);
                     if (!block)
                         return EXT2_FULL;
                     clear_block(entries);
@@ -422,7 +585,7 @@ enum ext2_result ext2_write_chunk(const struct ext2_inode *file, uint32_t positi
             if (!allocated_block(changed_block) || !ext2_read_block(changed_block, contents))
                 return EXT2_IO;
         } else {
-            changed_block = claim_block(&delta);
+            changed_block = claim_block(preferred, &delta);
             if (!changed_block)
                 return EXT2_FULL;
             clear_block(contents);
@@ -465,8 +628,7 @@ enum ext2_result ext2_write_chunk(const struct ext2_inode *file, uint32_t positi
         return EXT2_IO;
     write32(inode + 4, new_size);
     write32(inode + 28, sectors - delta * 2);
-    if ((delta < 0 && !commit_counts(delta)) ||
-        !ext2_write_block(table, inode_contents) || (delta > 0 && !commit_counts(delta)))
+    if (!commit_claims() || !ext2_write_block(table, inode_contents))
         return EXT2_IO;
     return finish_write() ? EXT2_OK : EXT2_IO;
 }
@@ -528,7 +690,11 @@ enum ext2_result ext2_remove(uint32_t cwd, const char *path, bool directory)
         if (result != EXT2_MISSING)
             return result;
     }
-    if (!load_allocation() || !used(inode_bits, item.number - 1))
+    struct allocation_group inode_group;
+    unsigned inode_index = (item.number - 1) / ext2_volume.inodes_per_group;
+    unsigned inode_bit = (item.number - 1) % ext2_volume.inodes_per_group;
+    if (!load_allocation() || !read_group(inode_index, &inode_group) ||
+        !ext2_read_block(inode_group.inode_bitmap, inode_bits) || !used(inode_bits, inode_bit))
         return EXT2_IO;
     uint32_t table, entry_block;
     unsigned offset, entry_offset;
@@ -564,15 +730,8 @@ enum ext2_result ext2_remove(uint32_t cwd, const char *path, bool directory)
         return EXT2_IO;
     for (unsigned i = 0; i < INODE_SIZE; ++i)
         inode[i] = 0;
-    unsigned bit = item.number - 1;
-    inode_bits[bit / 8] &= ~(1u << (bit % 8));
-    write32(super + 16, read32(super + 16) + 1);
-    write16(group + 14, read16(group + 14) + 1);
-    if (directory)
-        write16(group + 16, read16(group + 16) - 1);
     if (!ext2_write_block(table, inode_contents) ||
-        !ext2_write_block(bitmap_inode, inode_bits) ||
-        !(delta ? commit_counts(delta) : ext2_write_block(GROUP, group)))
+        !update_inode_bitmap(item.number, false, directory))
         return EXT2_IO;
     if (directory && !adjust_links(parent.number, -1))
         return EXT2_IO;
@@ -637,7 +796,7 @@ enum ext2_result ext2_rename(uint32_t cwd, const char *old, uint32_t new_cwd, co
         return result;
     if (!begin_write())
         return EXT2_IO;
-    if (!commit_counts(delta) || !publish_entry(&to, &slot, item.number, name, length, directory) ||
+    if (!commit_claims() || !publish_entry(&to, &slot, item.number, name, length, directory) ||
         !ext2_read_block(old_block, contents))
         return EXT2_IO;
     write32(contents + old_offset, 0);

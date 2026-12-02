@@ -80,10 +80,13 @@ static bool writable_layout(const uint8_t *super)
 {
     static const char label[16] = "DDOS_DATA";
 
-    if (ext2_volume.block_size != 1024 || ext2_volume.groups != 1 ||
+    if (ext2_volume.block_size != 1024 ||
+        (ext2_volume.groups > 1 && !ext2_volume.sparse_super) ||
+        ext2_volume.inodes % ext2_volume.inodes_per_group ||
+        ext2_volume.inodes / ext2_volume.inodes_per_group != ext2_volume.groups ||
         ext2_volume.inode_size != 128 || read32(super + 84) != 11 ||
         read32(super + 92) || read32(super + 96) != EXT2_FILETYPE ||
-        read32(super + 100) || read16(super + 58) != EXT2_VALID)
+        (read32(super + 100) & ~1u) || read16(super + 58) != EXT2_VALID)
         return false;
     for (unsigned i = 0; i < sizeof(label); ++i) {
         if ((uint8_t)label[i] != super[120 + i])
@@ -112,6 +115,7 @@ bool ext2_mount(const struct block_device *device)
     ext2_volume.blocks_per_group = read32(metadata + 32);
     ext2_volume.inodes_per_group = read32(metadata + 40);
     ext2_volume.inode_size = revision ? read16(metadata + 88) : 128;
+    ext2_volume.sparse_super = (read_only & 1) != 0;
     ext2_volume.filetype = (incompatible & EXT2_FILETYPE) != 0;
     if (ext2_volume.first_block != (log == 0) ||
         ext2_volume.blocks <= ext2_volume.first_block + 1 ||
@@ -142,6 +146,19 @@ bool ext2_mount(const struct block_device *device)
 bool ext2_writable(void)
 {
     return ext2_volume.writable;
+}
+
+bool ext2_space_kib(uint32_t *total, uint32_t *free)
+{
+    if (!ext2_volume.mounted || !block_read(ext2_volume.device, 2, 2, metadata))
+        return false;
+    uint32_t available = read32(metadata + 12);
+    if (available > ext2_volume.blocks)
+        return false;
+    unsigned kib = ext2_volume.block_size / 1024;
+    *total = ext2_volume.blocks * kib;
+    *free = available * kib;
+    return true;
 }
 
 bool ext2_map_block(const struct ext2_inode *inode, uint32_t logical, uint32_t *block)

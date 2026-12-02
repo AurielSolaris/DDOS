@@ -313,7 +313,7 @@ void *native_init(void)
 
 void native_space_init(struct native_space *app, unsigned slot, bool desktop_server)
 {
-    unsigned pages = slot ? NATIVE_MAX_PAGES + (slot - 1) * NATIVE_PAGES : 0;
+    unsigned pages = desktop_server ? DDOS_X86_NATIVE_TASKS * NATIVE_PAGES : slot * NATIVE_PAGES;
     app->image = native_memory + pages * PAGE;
     app->stage = native_memory + DDOS_X86_IMAGE_PAGES * PAGE;
     app->capacity = (desktop_server ? NATIVE_MAX_PAGES : NATIVE_PAGES) * PAGE;

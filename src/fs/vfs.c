@@ -45,6 +45,8 @@ static bool prefix(const char *path, const char *name)
 
 struct vfs_path vfs_resolve(const char *path, enum volume current, bool posix)
 {
+    if (posix && path[0] == '/' && path[1] && path[2] == ':')
+        ++path;
     if (*path && path[1] == ':') {
         unsigned drive = (unsigned char)path[0] & ~32u;
         return (struct vfs_path){drive >= 'A' && drive <= 'E' ? drive - 'A' : VFS_INVALID,

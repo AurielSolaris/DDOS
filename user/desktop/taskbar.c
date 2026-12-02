@@ -12,8 +12,8 @@
 
 enum {
     BAR_H = 38, START_W = 104, TILE_W = 116, TILE_H = 94,
-    MENU_W = 304, MENU_H = 436, SEARCH_Y = 16, TILE_RADIUS = 12, MENU_RADIUS = 14,
-    ROW_TOP = 72, ROW_H = 46, POWER_Y = 364,
+    MENU_W = 304, MENU_H = 500, SEARCH_Y = 16, TILE_RADIUS = 12, MENU_RADIUS = 14,
+    ROW_TOP = 72, ROW_H = 44, POWER_Y = 436,
 };
 
 struct app {
@@ -29,6 +29,8 @@ static struct app apps[] = {
     {"Task Manager", "/bin/task_mgr", "ram memory processes", ICON_TASKS, 0, 0},
     {"File Manager", "/bin/file_manager", "files explorer drives", ICON_FILES, 0, 0},
     {"Notepad", "/bin/notepad", "notes text editor", ICON_NOTES, 0, 0},
+    {"Calendar", "/bin/calendar", "date month today", ICON_CALENDAR, 0, 0},
+    {"Clock", "/bin/clock", "time utc seconds", ICON_CLOCK, 0, 0},
     {"Snake", "/bin/snake", "game arcade", ICON_SNAKE, 0, 0},
 };
 

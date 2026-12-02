@@ -1,6 +1,7 @@
 bits 16
 section .entry progbits alloc exec nowrite align=1
 global _start
+extern qemu_ram_kib
 extern kernel_main, __bss_start, __bss_end, load_protected_idt, restore_protected_idt
 extern dos_files_begin, dos_file_interrupt, x86_domains_configure, x86_native_configure
 
@@ -40,7 +41,7 @@ _start:
     int 0x15
     pop ds
     jc .no_extended
-    cmp ax, 27840              ; 27 MiB of task and staging images plus 192 KiB of metadata.
+    cmp ax, 28864              ; 28 MiB of task and staging images plus 192 KiB of metadata.
     jb .no_extended
     mov byte [extended_available], 1
 .no_extended:
@@ -66,7 +67,7 @@ bits 32
 global platform_putc, platform_getc, platform_try_getc, platform_clear, platform_read
 global platform_ram_kib
 global platform_has_mouse, platform_mouse_pending, platform_mouse_read
-global platform_can_run, platform_calculator_boot, copy_to_program, copy_from_program, run_program
+global platform_can_run, platform_boot_option, copy_to_program, copy_from_program, run_program
 
 protected_entry:
     mov ax, DATA32
@@ -122,10 +123,12 @@ platform_read:
     jmp call_bios
 
 platform_ram_kib:
+    jmp qemu_ram_kib
+
 platform_has_mouse:
 platform_mouse_pending:
 platform_mouse_read:
-platform_calculator_boot:
+platform_boot_option:
     xor eax, eax
     ret
 

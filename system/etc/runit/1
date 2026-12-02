@@ -1,4 +1,2 @@
 #!/bin/sh
-export PATH=/bin
-mkdir -p /tmp
 exit 0

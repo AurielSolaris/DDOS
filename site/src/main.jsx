@@ -35,13 +35,13 @@ function Layout() {
 const facts = [
     [Cpu, '32-bit x86', 'EDOS kernel'],
     [CircuitBoard, 'BIOS + UEFI', 'Two boot paths'],
-    [HardDrive, 'ext2', 'Persistent user volume'],
+    [HardDrive, '32 GiB', 'Persistent ext2 disk'],
     [Layers3, 'Nano-X', 'Graphical desktop'],
 ]
 
 const features = [
     [Monitor, 'A desktop with room to work.', 'Floating NanoWM windows, a searchable launcher, and frosted panels sit above your choice of wallpaper. The taskbar keeps the clock and app menu in reach.'],
-    [FolderTree, 'Familiar drive letters.', 'Browse system files on B:/ and keep personal files on D:/. Copy, rename, or delete files with File Manager, and make quick edits in Notepad.'],
+    [FolderTree, 'Familiar drive letters.', 'Browse system files on B:/ and keep personal files on D:/. The native desktop includes File Manager, Notepad, Calendar, Clock, and Calculator.'],
     [Code2, 'Built close to the hardware.', 'The EDOS kernel is written in C and NASM. The project supports a 32-bit native ELF environment and runs DOS COM and MZ programs through its BIOS path.'],
 ]
 
@@ -101,9 +101,10 @@ function DesktopPage() {
 }
 
 const steps = [
-    ['Get the source', 'Install Python, NASM, LLVM, and QEMU. For graphical UEFI boot, install EDK II or OVMF firmware as well.', 'git clone https://github.com/AurielSolaris/DDOS.git\ncd DDOS'],
-    ['Build the desktop', 'Set up the musl, BusyBox, runit, and Microwindows dependencies using the repository build guide first.', 'sh tools/build-microwindows.sh\npython build.py --desktop'],
-    ['Boot and launch', 'Run the boot command on your host. At the DDOS guest prompt, type NANOWM and press Enter.', 'python boot.py --uefi'],
+    ['Get the source', 'Install Python, NASM, LLVM, QEMU, and qemu-img. Graphical UEFI boot also needs EDK II or OVMF firmware.', 'git clone https://github.com/AurielSolaris/DDOS.git\ncd DDOS'],
+    ['Build the desktop', 'The build creates a persistent 32 GiB ext2 disk in a QCOW2 container. Follow the full guide for host package requirements.', 'sh tools/setup-references.sh\nsh tools/build-musl.sh\nsh tools/build-busybox.sh\nsh tools/build-runit.sh\nsh tools/build-microwindows.sh\npython build.py --desktop'],
+    ['Boot and launch', 'The default VM has 4 GiB of fixed guest RAM. At the DDOS prompt, type NANOWM to open the native desktop.', 'python boot.py --uefi'],
+    ['Use 8 GiB or runit', 'Select 8 GiB of configured guest RAM with --ram-gib 8. In a runit session, type desktop at the BusyBox prompt.', 'python boot.py --runit --ram-gib 8'],
 ]
 
 function CommandBlock({ command }) {
@@ -129,7 +130,7 @@ function GetStarted() {
         <div className="section-heading">
             <span className="kicker">BUILD FROM SOURCE</span>
             <h1>Start DDOS in QEMU.</h1>
-            <p>Use the project's build scripts to create the boot and system images.</p>
+            <p>Build the boot and system images, then choose the guest RAM preset. Native tasks use a reserved low-memory arena.</p>
         </div>
         <ol className="build-steps">
             {steps.map(([title, copy, command]) => <li className="glass-card" key={title}>

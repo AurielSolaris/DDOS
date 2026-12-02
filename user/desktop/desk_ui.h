@@ -33,6 +33,7 @@ static inline GR_FONT_ID desk_load_font(const char *path)
         return 0;
     requested.lfClass = MWLF_CLASS_FREETYPE;
     requested.lfHeight = desk_px(12);
+    requested.lfQuality = 1;
     requested.lfWeight = MWLF_WEIGHT_REGULAR;
     strcpy(requested.lfFaceName, path);
     GR_FONT_ID font = GrCreateFontEx("", 0, 0, &requested);
@@ -49,6 +50,8 @@ static inline bool desk_sync_appearance(void)
         desk_scale = next;
         memset(desk_width_cache, 0, sizeof(desk_width_cache));
     }
+    if (rescaled && desk_font)
+        GrSetFontSizeEx(desk_font, desk_px(12), 0);
     if (desk_font_gc) {
         char path[DDOS_FONT_PATH];
         if (syscall(DDOS_UI_FONT, path, 0) == 0 && strcmp(path, desk_font_path)) {
@@ -64,8 +67,6 @@ static inline bool desk_sync_appearance(void)
             return true;
         }
     }
-    if (rescaled && desk_font)
-        GrSetFontSizeEx(desk_font, desk_px(12), 0);
     return rescaled;
 }
 
@@ -111,7 +112,7 @@ enum {
     DESK_ERROR = GR_RGB(255, 189, 189),
     DESK_WALL = GR_RGB(9, 19, 49),
 };
-enum desk_icon { ICON_DDOS, ICON_CALCULATOR, ICON_SETTINGS, ICON_TASKS, ICON_FILES, ICON_NOTES, ICON_SNAKE };
+enum desk_icon { ICON_DDOS, ICON_CALCULATOR, ICON_SETTINGS, ICON_TASKS, ICON_FILES, ICON_NOTES, ICON_SNAKE, ICON_CALENDAR, ICON_CLOCK };
 
 static inline void desk_fill(GR_DRAW_ID id, GR_GC_ID gc, int x, int y, int w, int h, GR_COLOR c)
 {
@@ -159,9 +160,9 @@ static inline void desk_bitmap_text(GR_DRAW_ID id, GR_GC_ID gc, int x, int y,
     unsigned stride = (width + 15) / 16;
     GR_BITMAP bits[MAX_WORDS * MAX_HEIGHT] = {0};
     for (unsigned row = 0; row < height; ++row) {
-        unsigned glyph_row = desk_dp(top + row) - y;
+        unsigned glyph_row = row * 8 / height;
         for (unsigned col = 0; col < width; ++col) {
-            unsigned glyph_col = desk_dp(left + col) - x;
+            unsigned glyph_col = col * (length * advance) / width;
             unsigned ch = (unsigned char)text[glyph_col / advance];
             if (ch >= 128)
                 ch = '?';
@@ -322,6 +323,8 @@ static inline void desk_icon(GR_DRAW_ID id, GR_GC_ID gc, enum desk_icon icon, in
         {0x00, 0x70, 0x7e, 0x81, 0xbd, 0x81, 0x7e, 0x00},
         {0x7c, 0x46, 0x5f, 0x41, 0x5d, 0x41, 0x7f, 0x00},
         {0x00, 0x7c, 0x44, 0x5c, 0x50, 0x56, 0x76, 0x00},
+        {0x24, 0x7e, 0x42, 0x7e, 0x5a, 0x42, 0x7e, 0x00},
+        {0x18, 0x66, 0x91, 0x91, 0x9d, 0x81, 0x66, 0x18},
     };
     for (int row = 0; row < 8; ++row) {
         int start = 0;

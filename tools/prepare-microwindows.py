@@ -7,12 +7,12 @@ from pathlib import Path
 root = Path(sys.argv[1])
 
 
-def patch(file, old, new, marker=None):
+def patch(file, old, new, marker=None, count=1):
     path = root / file
     text = path.read_text()
     if new in text or (marker is not None and marker in text):
         return
-    if text.count(old) != 1:
+    if text.count(old) != count:
         raise SystemExit(f"Unsupported Microwindows source at {file}: {old!r}")
     path.write_text(text.replace(old, new), newline="\n")
 
@@ -34,6 +34,19 @@ patch("nanox/srvmain.c", "\t\t\tif(FD_ISSET(curclient->id, &rfds))\n\t\t\t\tGsHa
       "\t\t\t\tint fd = curclient->id;\n\t\t\t\tGsHandleClient(fd);\n\t\t\t\tddos_frame_activity(fd);\n\t\t\t}")
 
 patch("engine/font_freetype2.c", '".ttf|.otf|.pfr"', '".ttf|.otf|.woff|.pfr"')
+patch("engine/font_freetype2.c", "\tface = size->face;", "\tface = error ? NULL : size->face;", count=4)
+# The grayscale blitter requires a byte per pixel. Scalable fonts can carry
+# embedded monochrome strikes, which must be bypassed for grayscale output.
+patch("engine/font_freetype2.c",
+      "\tuse_kerning = (pf->fontattr & MWTF_KERNING) && FT_HAS_KERNING(face);\n\n"
+      "\t/* Initialize blit parms",
+      """#if HAVE_FREETYPE_2_CACHE && HAVE_FREETYPE_VERSION_AFTER_OR_EQUAL(2,1,3)
+	if (drawantialias && FT_IS_SCALABLE(face))
+		pf->imagedesc.flags |= FT_LOAD_NO_BITMAP;
+#endif
+	use_kerning = (pf->fontattr & MWTF_KERNING) && FT_HAS_KERNING(face);
+
+	/* Initialize blit parms""")
 patch("engine/devfont.c", "    if (access(fullpath, R_OK) != 0)\n        return NULL;",
       '    FILE *fontfile = fopen(fullpath, "rb");\n'
       "    if (!fontfile)\n        return NULL;\n    fclose(fontfile);")
@@ -84,6 +97,23 @@ GrDdosFrameWrapper(void *r)
 static void
 GrCreateFontFromBufferWrapper(void *r)""", marker="GrDdosFrameWrapper(void *r)")
 
+patch("nanox/nxpaintnc.c",
+      '\t\tGrText(id, gc, x+4, y-1, title, -1, GR_TFASCII|GR_TFTOP);',
+      """		static GR_FONT_ID caption_font;
+		if (!caption_font) {
+			GR_LOGFONT font = {0};
+			font.lfClass = MWLF_CLASS_FREETYPE;
+			font.lfHeight = 12;
+			font.lfQuality = 1;
+			strcpy(font.lfFaceName, "B:/fonts/Inter.woff");
+			caption_font = GrCreateFontEx("", 0, 0, &font);
+			if (caption_font)
+				GrSetFontAttr(caption_font, MWTF_ANTIALIAS, 0);
+		}
+		if (caption_font)
+			GrSetGCFont(gc, caption_font);
+		GrText(id, gc, x+5, y+3, title, -1, GR_TFASCII|GR_TFTOP);""")
+patch("nanox/nxpaintnc.c", "#include <stdlib.h>", "#include <stdlib.h>\n#include <string.h>")
 patch("include/nanowm.h", "#define CXBORDER\t3", "#define CXBORDER\t4")
 patch("include/nanowm.h", "#define CYBORDER\t3", "#define CYBORDER\t4")
 patch("include/nanowm.h", "#define CYCAPTION\t12", "#define CYCAPTION\t20")

@@ -4,7 +4,8 @@
 #include "uefi_handoff.h"
 #include "x86_domains.h"
 #include "native.h"
-#include "font8x8_basic.h"
+#include "platform.h"
+#include "console_font.h"
 #include "ps2.h"
 
 extern void kernel_main(void);
@@ -83,13 +84,13 @@ void platform_putc(unsigned character)
         if (x)
             x -= CELL_WIDTH;
     } else if (character >= 32) {
-        unsigned glyph = character < 127 ? character : '?';
+        unsigned glyph = (character < 127 ? character : '?') - 32;
         for (unsigned row = 0; row < CELL_HEIGHT; ++row) {
-            uint8_t bits = font8x8_basic[glyph][row / 2];
+            uint16_t coverage = console_font[glyph][row];
             for (unsigned bit = 0; bit < CELL_WIDTH; ++bit) {
                 uint32_t address = video->framebuffer +
                     ((y + row) * video->stride + x + bit) * 4;
-                pixel(address, (bits & (1u << bit)) ? 0x00ffffff : 0);
+                pixel(address, ((coverage >> (2 * bit)) & 3) * 0x00555555);
             }
         }
         x += CELL_WIDTH;
@@ -126,21 +127,12 @@ static uint32_t firmware_read(unsigned bytes)
 
 uint32_t platform_ram_kib(void)
 {
-    firmware_select(0);
-    if (firmware_read(4) != 0x51454d55)
-        return video->ram_kib;
-    firmware_select(3); /* QEMU little-endian RAM size in bytes. */
-    uint32_t low = 0, high = 0;
-    for (unsigned shift = 0; shift < 32; shift += 8)
-        low |= firmware_read(1) << shift;
-    for (unsigned shift = 0; shift < 32; shift += 8)
-        high |= firmware_read(1) << shift;
-    return high >= 1024 ? UINT32_MAX : (high << 22) | (low >> 10);
+    uint32_t installed = qemu_ram_kib();
+    return installed ? installed : video->ram_kib;
 }
 
-bool platform_calculator_boot(void)
+bool platform_boot_option(const char *option)
 {
-    static const char option[] = "opt/ddos/calculator";
     firmware_select(0);
     if (firmware_read(4) != 0x51454d55) /* QEMU */
         return false;
@@ -151,11 +143,14 @@ bool platform_calculator_boot(void)
     for (unsigned i = 0; i < count; ++i) {
         unsigned size = firmware_read(4), selector = firmware_read(2);
         firmware_read(2);
+        const char *name = option;
         bool match = true;
         for (unsigned j = 0; j < 56; ++j) {
             unsigned ch = firmware_read(1);
-            if (j < sizeof(option) && ch != (unsigned char)option[j])
+            if (match && ch != (unsigned char)*name)
                 match = false;
+            if (match && *name)
+                ++name;
         }
         if (match && size && selector >= 0x20 && selector < 0x4000) {
             firmware_select(selector);

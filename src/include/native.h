@@ -51,6 +51,7 @@ void native_clock_domain(bool entering);
 uint32_t native_millis(void);
 uint32_t native_epoch(void);
 void native_desktop(uint32_t directory, const char *app);
+void native_init_session(void);
 void native_start(uint32_t directory, const char *path, bool quiet);
 
 #endif

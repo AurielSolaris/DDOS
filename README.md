@@ -23,18 +23,41 @@ Directory to `site`. See the [website README](site/README.md) for details.
 ## Build and run
 
 Install Python 3, NASM, LLVM with Clang, ld.lld, lld-link, and llvm-objcopy, and
-QEMU. The UEFI launch also needs EDK II or OVMF firmware. The build runs natively
-on Windows. The QEMU launcher defaults to 4 GiB of guest RAM and
-512 MiB of emulated Standard VGA memory. Override these defaults with
-`--ram-mib` and `--vram-mib`, for example
-`python boot.py --uefi --ram-mib 512 --vram-mib 32`.
-The glass effect uses system RAM and the software renderer.
+QEMU. The UEFI launch also needs EDK II or OVMF firmware. The build runs
+natively on Linux and Windows. On Arch Linux, install the host tools with
+`sudo pacman -S --needed base-devel clang lld llvm nasm python qemu-img qemu-system-x86 qemu-ui-gtk edk2-ovmf`.
+The launcher detects Arch's installed x64 OVMF image and copies its variables
+file for each VM. The default configuration gives QEMU **4 GiB of fixed RAM**
+and attaches a **32 GiB persistent QCOW2 disk** for `D:/`. Select the 8 GiB
+RAM preset with `--ram-gib 8`, or use `--ram-mib` for a fixed size from 64
+through 8192 MiB. The 32-bit non-PAE kernel uses a reserved low-memory arena
+for native tasks. It does not allocate across all configured guest RAM.
+The emulator's separate Standard VGA memory defaults to 512 MiB and can be
+set with `--vram-mib`.
 
-```powershell
+```sh
 python build.py
 python boot.py          # BIOS with DOS COM and MZ EXE execution
 python boot.py --uefi   # x64 UEFI with GOP graphics
 ```
+
+Use `MEM` at the DDOS prompt to check the configured RAM and `DISKS` to
+check mounted ext2 capacity and free space. To boot a named preset or an
+existing legacy image:
+
+```sh
+python build.py --data-gib 16
+python boot.py --uefi --ram-gib 8 --data-gib 16
+python boot.py --uefi --data-image build/data.ext2  # Existing 4 MiB image
+```
+
+`build.py` preserves existing data disks. An explicit size on an existing
+disk must match its virtual capacity. Use `--data-image PATH` to choose a
+different filename, or `--data-format raw` in both commands to create and
+attach a sparse raw ext2 disk. New disk sizes range from 1 to 32 GiB. The
+host's allocated disk space grows as the guest writes to the image.
+QCOW2 creation requires `qemu-img`; the `--data-format raw` build works
+without it.
 
 On a fresh checkout, set up the [desktop build dependencies](#busybox-runit-and-nano-x)
 before building the UEFI desktop.
@@ -44,8 +67,8 @@ python build.py --desktop
 python boot.py --uefi
 ```
 
-To import a downloaded wallpaper, install Pillow and rebuild the system image
-with the desktop binaries already built.
+To import a downloaded wallpaper, install Pillow (`python-pillow` on Arch)
+and rebuild the system image with the desktop binaries already built.
 
 ```powershell
 python -m pip install Pillow
@@ -63,8 +86,8 @@ its built-in blue background. The repository ships the built-in background.
 At the DDOS prompt, enter `NANOWM`. Click the **DDOS** button at the left
 of the taskbar to open the app menu. Type a search and press Enter to open
 the selected result, or click any visible result. Tab cycles through
-matches. Calculator, Settings, Task Manager, File Manager, Notepad, and
-Snake also have desktop icons. Desktop and launcher icons are larger,
+matches. Calculator, Settings, Task Manager, File Manager, Notepad,
+Calendar, Clock, and Snake also have desktop icons. Desktop and launcher icons are larger,
 and NanoWM title bars, window borders, and close buttons have more room.
 Buttons, cards, desktop tiles, and the launcher use rounded corners.
 The dark blue panels sample the screen behind them when they open,
@@ -83,7 +106,7 @@ Its render modes apply immediately. **Auto** uses SSE2 for eligible
 shadow-buffer copies when the processor supports it. **Software**
 uses the scalar copy. **CPU accelerated** explicitly selects SSE2
 when available. Use the buttons or keys 1, 2, and 3. Text still uses
-the CPU, with grayscale antialiasing for scalable fonts. GPU
+the CPU, with grayscale antialiasing for scalable app text and window titles. GPU
 acceleration requires a DDOS driver for the detected display adapter.
 Use **Window scale** to shrink or enlarge open DDOS desktop apps, the
 taskbar, and desktop shortcuts. The range is 75% through 125% in 5%
@@ -106,6 +129,11 @@ from the DDOS prompt, or use `python boot.py --calculator` to open it
 directly. Calculator supports mouse input and the number and operator
 keys. Enter evaluates, Backspace deletes, N changes the sign, C clears,
 and Q closes Calculator.
+
+Calendar shows the current UTC month and highlights today. Use the arrow
+buttons or Left and Right to browse months. **Today** or Home returns to
+the current month. Clock shows the current UTC date and time and updates
+once per second. Both apps use the guest RTC.
 
 File Manager opens on `D:/`. Use the drive buttons to browse `B:/`,
 `D:/`, or a mounted USB disk on `E:/`. Double-click a folder to open
@@ -142,7 +170,7 @@ built at `build/uefi/EFI/BOOT/BOOTX64.EFI`. The kernel reserves
 | `A:/` | FAT12 boot medium at `build/ddos.img`. Its reserved sectors hold the bootloader and flat kernel. |
 | `B:/` | Read-only ext2 system image at `build/system.ext2`, with `bin`, `etc`, and `tmp` directories. |
 | `C:/` | Reserved for swap. Native path calls return `ENODEV`. |
-| `D:/` | Persistent ext2 data image at `build/data.ext2`. Rebuilding preserves it. |
+| `D:/` | Persistent ext2 data in `build/data-32g.qcow2` by default. Rebuilding preserves it. |
 | `E:/` | Optional ext2 USB 2.0 mass-storage volume detected at boot. Native path calls return `ENODEV` when absent. |
 
 Native absolute paths default to `B:/`. Explicit drive-qualified paths
@@ -185,9 +213,9 @@ followed by optional text. Use `DEL` for files, `RMDIR` for empty
 directories, and `REN` for same-drive renames. Renaming to a name already
 in use fails. DDOS can expand a writable directory up to 12 blocks.
 The DOS and native file APIs can write through single and double indirect
-blocks. The write path supports logical files up to 8 MiB. The default
-4 MiB data image limits how much file data can be allocated, and disk
-space is shared across all of its files and metadata.
+blocks. The write path supports logical files up to 64 MiB. Writable DDOS data
+images use 1 KiB blocks and allocate files and inodes across block groups.
+The original 4 MiB single-group images are still writable.
 
 The reader supports ext2's 1, 2, and 4 KiB block sizes, regular files,
 directories, sparse blocks, and direct and indirect block pointers.
@@ -210,7 +238,7 @@ The EHCI driver probes PCI bus 0 and uses polled control and bulk transfers.
 DDOS mounts one directly connected high-speed device with a 512-byte
 logical sector, SCSI transparent commands, and Bulk-Only Transport.
 The ext2 filesystem starts at sector zero. Only the supported DDOS data
-layout is writable. Partition tables, USB hubs, and runtime hotplug are
+layouts are writable. Partition tables, USB hubs, and runtime hotplug are
 pending.
 
 ## Bootloader and CPU state
@@ -281,7 +309,7 @@ FPU state, and TLS. Forked descriptors share offsets and status flags.
 System calls remain non-preemptible in Ring 0. Blocking pipe and console
 I/O and timer waits yield to other tasks. File writes may return a
 partial count so the kernel can schedule other tasks between chunks.
-BIOS requires about 27 MiB of contiguous extended memory for the native
+BIOS requires about 28 MiB of contiguous extended memory for the native
 task images, executable staging, and runtime metadata.
 
 `set_thread_area` supplies one DPL-2 data descriptor. The DDOS C library
@@ -314,26 +342,21 @@ interfaces, similar to the split in Wine.
 
 ### BusyBox, runit, and Nano-X
 
-Place the upstream source trees in the ignored `.ref/musl`,
-`.ref/busybox`, `.ref/runit`, `.ref/microwindows`, and
-`.ref/freetype` directories. Use
-[upstream musl](https://git.musl-libc.org/git/musl/),
-[BusyBox 1.36.1](https://busybox.net/),
-[runit](https://github.com/g-pape/runit), and
-[Microwindows](https://github.com/ghaerr/microwindows), and
-[FreeType](https://github.com/freetype/freetype). Use
-a POSIX build shell, GNU Make, a host C compiler, and LLVM on PATH. The
-i686 musl sysroot also needs Linux UAPI headers and matching GCC runtime
-objects for Clang's static links. The scripts work with native Windows
-LLVM and an MSYS shell and host tools.
+Run `sh tools/setup-references.sh` to populate missing upstream Git
+checkouts under the ignored `.ref/` directory. The script pins musl,
+BusyBox, runit, Microwindows, FreeType, and the MS-DOS reference to known
+revisions and preserves existing checkouts. Use a POSIX build shell, GNU
+Make, a host C compiler, and LLVM on PATH. On Arch x86-64 the musl build can
+seed its i686 sysroot from the installed Linux UAPI headers and GCC's
+32-bit runtime objects.
 
 ```sh
+sh tools/setup-references.sh
 sh tools/build-musl.sh
 sh tools/build-busybox.sh
 sh tools/build-runit.sh
-git clone --depth 1 --branch VER-2-14-3 https://github.com/freetype/freetype.git .ref/freetype
 sh tools/build-microwindows.sh
-python build.py
+python build.py --desktop
 ```
 
 The builder installs the available static ELF32 outputs as regular files
@@ -342,17 +365,27 @@ to use explicitly supplied binaries. BusyBox provides `busybox` and
 `sh` with the [Hush and applet configuration](tools/busybox.config).
 The runit tools are `runit`, `runit-init`, `runsvdir`, `runsv`, and `sv`.
 The graphics build installs `nano-X`, `nanowm`, `taskbar`, `calculator`,
-`settings`, `task_mgr`, `file_manager`, `notepad`, and `snake`.
+`settings`, `task_mgr`, `file_manager`, `notepad`, `calendar`, `clock`, `snake`, and the `desktop` launcher.
 
 The native loader also accepts scripts whose shebang names an absolute
 ELF interpreter path. The image includes executable runit stages in
 `B:/etc/runit`, the login shell service in `B:/etc/service/shell/run`,
-and a login profile that checks for `/dev/fb0`.
+and a console login profile.
 
-Boot currently goes directly to the DDOS prompt. Runit remains installed
-in B: for development. PID 1 supervision needs writable service state,
-terminal control, and `getcwd`. Use `NANOWM`
-from the DDOS prompt to open the UEFI desktop.
+The default boot opens the DDOS prompt. Use `NANOWM` there to open
+the UEFI desktop. For the experimental init session, run `python boot.py --runit`
+to start UEFI with runit as PID 1, or enter `RUNIT` from the DDOS prompt.
+Build the image with BusyBox and runit first. Stage 2 starts a BusyBox console
+on `D:/` when available and restarts the shell after `exit`. At the BusyBox
+prompt, enter `desktop` to start Nano-X, NanoWM, and the taskbar under the
+same runit session. Press Esc to close the desktop and return to that shell.
+The native
+`getcwd` syscall returns paths like `/D:/docs`, which native file calls
+accept alongside `D:/docs`.
+
+General `runsvdir` service supervision still needs writable service state,
+FIFO and file-lock support. Full terminal job control and runit's guest
+shutdown path are also pending.
 
 ## DOS syscall interface
 
@@ -425,8 +458,8 @@ The Nano-X driver supports left, right, and middle buttons. See the
 [Linux PS/2 mouse driver](https://github.com/torvalds/linux/blob/master/drivers/input/mouse/psmouse-base.c)
 and [FreeBSD psm driver](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/atkbdc/psm.c).
 
-The graphics console uses
-the public-domain [font8x8 bitmap font](https://github.com/dhepper/font8x8).
+The UEFI console uses an antialiased ASCII raster of JetBrains Mono Regular.
+The desktop bitmap fallback uses the public-domain [font8x8 bitmap font](https://github.com/dhepper/font8x8).
 
 ## Toolchain and source layout
 
@@ -489,10 +522,10 @@ filename so the destination is available.
 | BusyBox and runit | Upstream [BusyBox](https://busybox.net/) supplies Hush and its configured applets. Upstream [runit](https://github.com/g-pape/runit) is cross-built by DDOS. The applet configuration, stage scripts, shell service, and image integration are local. |
 | Frame presentation | DDOS shadow-buffer and changed-rectangle copy for GOP, guided by [Linux DRM damage handling](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_plane.c) and [FreeBSD's EFI framebuffer console](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/vt/hw/efifb/efifb.c). |
 | Graphics server and window manager | [Microwindows](https://github.com/ghaerr/microwindows) supplies Nano-X and the floating NanoWM. DDOS provides its input adapters, build configuration, desktop startup, and blue window colors. |
-| App menu, taskbar, Calculator, Settings, Task Manager, File Manager, Notepad, Snake, and icons | Original DDOS desktop components. File Manager uses familiar Explorer-style interactions, Notepad follows plain-text editor conventions, and Snake uses the classic grid-based game rules. Their blue tonal palette uses [Material 3 color roles](https://m3.material.io/styles/color/the-color-system). The dark tint over a blurred screen snapshot adapts the [UX Pilot glassmorphism guide](https://uxpilot.ai/blogs/glassmorphism-ui) and [Apple HIG materials guidance](https://developer.apple.com/design/human-interface-guidelines/materials) to Nano-X drawing. |
+| App menu, taskbar, Calculator, Settings, Task Manager, File Manager, Notepad, Calendar, Clock, Snake, and icons | Original DDOS desktop components. File Manager uses familiar Explorer-style interactions, Notepad follows plain-text editor conventions, and Snake uses the classic grid-based game rules. Their blue tonal palette uses [Material 3 color roles](https://m3.material.io/styles/color/the-color-system). The dark tint over a blurred screen snapshot adapts the [UX Pilot glassmorphism guide](https://uxpilot.ai/blogs/glassmorphism-ui) and [Apple HIG materials guidance](https://developer.apple.com/design/human-interface-guidelines/materials) to Nano-X drawing. |
 | Desktop typeface and font loading | The bundled [Inter](https://github.com/rsms/inter) Regular is an ASCII subset installed as `B:/fonts/Inter.woff` under the [SIL Open Font License](system/fonts/Inter-OFL.txt). [FreeType](https://freetype.org/) provides OpenType and WOFF decoding through Nano-X under the [FreeType License](system/fonts/FreeType-FTL.txt). |
 | Quick launcher | Original DDOS taskbar launcher inspired by [Rofi](https://github.com/davatorium/rofi), using Nano-X and native app launching. |
-| Console typeface | Public-domain [font8x8](https://github.com/dhepper/font8x8), included in the graphics console. |
+| Console typeface | [JetBrains Mono Regular](https://github.com/JetBrains/JetBrainsMono) is rasterized for the UEFI console under the [SIL Open Font License](system/fonts/JetBrainsMono-OFL.txt). |
 | Toolchain and emulation | Python build and boot wrappers are DDOS code. Clang, LLD, NASM, QEMU, and EDK II/OVMF are external tools or firmware. |
 
 The repository's [MIT license](LICENSE) covers the DDOS project files as

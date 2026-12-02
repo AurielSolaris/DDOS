@@ -5,7 +5,7 @@ root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 reference="$root/.ref/runit"
 build_dir="$root/build"
 revision="$(git -C "$reference" rev-parse --short HEAD)"
-source_dir="$build_dir/runit-src-$revision"
+source_dir="$build_dir/runit-src-$(uname -s)-$revision"
 if [ ! -f "$source_dir/src/Makefile" ]; then
     mkdir -p "$source_dir"
     git -c core.autocrlf=false -c core.eol=lf -C "$reference" archive HEAD | tar -xf - -C "$source_dir"

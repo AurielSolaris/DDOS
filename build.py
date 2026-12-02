@@ -7,7 +7,9 @@ import shutil
 import struct
 import subprocess
 
-from tools.mkext2 import create_if_missing
+from tools.disk_image import create_data_if_missing, data_image_format, data_image_path, virtual_size
+from tools.host import WINDOWS, arch_linux
+from tools.mkext2 import GIB, MAX_DATA_GIB
 from tools.system_image import build_system
 
 ROOT = Path(__file__).resolve().parent
@@ -17,6 +19,7 @@ C_FLAGS = (
     "-fno-unwind-tables", "-fno-asynchronous-unwind-tables",
     "-Wall", "-Wextra", "-Werror",
 )
+REQUIRED_TOOLS = ("nasm", "clang", "ld.lld", "lld-link", "llvm-objcopy")
 KERNEL_FLAGS = ("--target=i386-none-elf", "-m32", "-march=i386", "-fno-pic", "-Isrc/include", *C_FLAGS)
 
 
@@ -110,7 +113,8 @@ def prepare_wallpaper(path):
     try:
         from PIL import Image, ImageOps
     except ImportError as error:
-        raise ValueError("--wallpaper requires Pillow (python -m pip install Pillow)") from error
+        hint = "sudo pacman -S python-pillow" if arch_linux() else "python -m pip install Pillow"
+        raise ValueError(f"--wallpaper requires Pillow ({hint})") from error
     with Image.open(path) as image:
         image = ImageOps.exif_transpose(image).convert("RGB")
         image = ImageOps.fit(image, (320, 180), Image.Resampling.LANCZOS)
@@ -135,7 +139,16 @@ def main():
                         help="require a NanoWM desktop in the system image")
     parser.add_argument("--system-image", type=Path, default=BUILD / "system.ext2",
                         help="output path for the ext2 system image")
+    parser.add_argument("--data-image", type=Path, help="persistent ext2 data image to create or keep")
+    parser.add_argument("--data-gib", type=int, choices=range(1, MAX_DATA_GIB + 1), metavar="GIB",
+                        help="size of a new data image in GiB, 1–32 (default: 32)")
+    parser.add_argument("--data-format", choices=("qcow2", "raw"),
+                        help="disk container format (default: QCOW2, or inferred from --data-image)")
     args = parser.parse_args()
+    missing = [tool for tool in REQUIRED_TOOLS if not shutil.which(tool)]
+    if missing:
+        hint = " Install nasm, clang, lld, and llvm with pacman." if arch_linux() else ""
+        parser.error(f"Required tools not found on PATH: {', '.join(missing)}.{hint}")
     if args.busybox is None and (BUILD / "busybox").is_file():
         args.busybox = BUILD / "busybox"
     if args.runit is None and all((BUILD / "runit" / name).is_file()
@@ -145,10 +158,28 @@ def main():
         args.microwindows = BUILD / "microwindows"
     if args.desktop and (args.microwindows is None or
                          any(not (args.microwindows / name).is_file()
-                             for name in ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake"))):
+                             for name in ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake", "calendar", "clock", "desktop"))):
         parser.error("Desktop binaries are missing. Run sh tools/build-microwindows.sh or pass --microwindows.")
-    if args.system_image.resolve() in (BUILD / "data.ext2", BUILD / "ddos.img"):
+    size_gib = args.data_gib if args.data_gib is not None else MAX_DATA_GIB
+    image_format = args.data_format or (data_image_format(args.data_image) if args.data_image else "qcow2")
+    data_image = args.data_image or ROOT / data_image_path(size_gib, image_format)
+    protected = {BUILD / "ddos.img", BUILD / "data.ext2", BUILD / "uefi/EFI/BOOT/BOOTX64.EFI",
+                 data_image.resolve()}
+    protected.update(path.resolve() for path in BUILD.glob("data-*g.*")
+                     if path.suffix in (".ext2", ".qcow2"))
+    if args.system_image.resolve() in protected:
         parser.error("--system-image must be separate from the persistent data and boot images")
+    if data_image.resolve() in {BUILD / "ddos.img", BUILD / "system.ext2", BUILD / "uefi/EFI/BOOT/BOOTX64.EFI"}:
+        parser.error("--data-image must be separate from the system and boot images")
+    if image_format == "qcow2" and (not data_image.exists() or args.data_gib is not None) and not shutil.which("qemu-img"):
+        parser.error("qemu-img is required for QCOW2. Install qemu-img or use --data-format raw")
+    if args.data_gib is not None and data_image.is_file():
+        try:
+            actual_size = virtual_size(data_image, image_format)
+        except (OSError, ValueError) as error:
+            parser.error(f"could not inspect the data image: {error}")
+        if actual_size != size_gib * GIB:
+            parser.error("the existing data image has a different size. Choose a new --data-image path")
     try:
         wallpaper = prepare_wallpaper(args.wallpaper)
     except (OSError, ValueError) as error:
@@ -169,7 +200,7 @@ def main():
         build_system(args.system_image, native_app, args.file, args.busybox, args.runit,
                      args.microwindows, wallpaper)
     except PermissionError as error:
-        if getattr(error, "winerror", None) in (5, 32):
+        if WINDOWS and getattr(error, "winerror", None) in (5, 32):
             parser.error(f"Windows could not replace {args.system_image}. "
                          "Close the VM using it or pass --system-image with a different path.")
         raise
@@ -178,8 +209,12 @@ def main():
     (BUILD / "ddos.img").write_bytes(image)
     print(f"Built build/ddos.img and {args.system_image}")
     build_uefi(objects)
-    if create_if_missing(BUILD / "data.ext2"):
-        print("Created build/data.ext2")
+    try:
+        data_image.parent.mkdir(parents=True, exist_ok=True)
+        if create_data_if_missing(data_image, size_gib, image_format):
+            print(f"Created {data_image} ({size_gib} GiB ext2 in {image_format})")
+    except (OSError, ValueError) as error:
+        parser.error(f"could not create the data image: {error}")
 
 
 if __name__ == "__main__":

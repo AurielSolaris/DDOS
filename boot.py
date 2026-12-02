@@ -7,9 +7,14 @@ import shutil
 import subprocess
 import tempfile
 
+from tools.disk_image import data_image_format, data_image_path
+from tools.host import LINUX, WINDOWS, arch_linux
+from tools.mkext2 import MAX_DATA_GIB
+
 ROOT = Path(__file__).resolve().parent
 IMAGE = Path("build/ddos.img")
-DATA = Path("build/data.ext2")
+DATA = data_image_path(MAX_DATA_GIB, "qcow2")
+DEFAULT_RAM_MIB, MAX_RAM_MIB = 4096, 8192
 SYSTEM = Path("build/system.ext2")
 EFI = Path("build/uefi/EFI/BOOT/BOOTX64.EFI")
 EMULATORS = ("qemu-system-i386", "qemu-system-x86_64")
@@ -21,7 +26,7 @@ def find_qemu(uefi=False):
         if executable := shutil.which(name):
             return Path(executable).resolve()
 
-    if os.name == "nt":
+    if WINDOWS:
         for variable in ("ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"):
             directory = os.environ.get(variable)
             if not directory:
@@ -35,36 +40,53 @@ def find_qemu(uefi=False):
 
 
 def find_firmware(qemu):
-    bundled = qemu.parent / "share"
-    candidates = (
-        (bundled / "edk2-x86_64-code.fd", bundled / "edk2-i386-vars.fd"),
+    shared_dirs = (qemu.parent / "share", qemu.parent.parent / "share")
+    bundled = tuple((directory / "edk2-x86_64-code.fd", directory / "edk2-i386-vars.fd")
+                    for directory in shared_dirs)
+    linux_firmware = (
+        (Path("/usr/share/edk2/x64/OVMF_CODE.4m.fd"), Path("/usr/share/edk2/x64/OVMF_VARS.4m.fd")),
+        (Path("/usr/share/OVMF/x64/OVMF_CODE.4m.fd"), Path("/usr/share/OVMF/x64/OVMF_VARS.4m.fd")),
         (Path("/usr/share/edk2/x64/OVMF_CODE.fd"), Path("/usr/share/edk2/x64/OVMF_VARS.fd")),
         (Path("/usr/share/OVMF/OVMF_CODE_4M.fd"), Path("/usr/share/OVMF/OVMF_VARS_4M.fd")),
         (Path("/usr/share/OVMF/OVMF_CODE.fd"), Path("/usr/share/OVMF/OVMF_VARS.fd")),
     )
-    for code, variables in candidates:
+    for code, variables in (*linux_firmware, *bundled) if LINUX else bundled:
         if code.is_file() and variables.is_file():
             return code, variables
-    raise SystemExit("x64 UEFI firmware was not found. Install QEMU's EDK II or OVMF firmware.")
+    hint = "Install edk2-ovmf." if arch_linux() else "Install QEMU’s EDK II or OVMF firmware."
+    raise SystemExit(f"x64 UEFI firmware was not found. {hint}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--uefi", action="store_true", help="boot with x64 UEFI and GOP")
-    parser.add_argument("--calculator", action="store_true", help="boot UEFI and open the calculator")
+    startup_options = parser.add_mutually_exclusive_group()
+    startup_options.add_argument("--runit", action="store_true", help="boot UEFI with runit as PID 1")
+    startup_options.add_argument("--calculator", action="store_true", help="boot UEFI and open the calculator")
     parser.add_argument("--debug-log", type=Path, help="write guest debug console output to a file")
     parser.add_argument("--system-image", type=Path, default=SYSTEM, help="ext2 system image to boot")
     parser.add_argument("--usb-image", type=Path, help="attach a raw image as a USB 2.0 storage device")
-    parser.add_argument("--ram-mib", type=int, default=4096, help="guest RAM in MiB (default: 4096)")
+    storage = parser.add_mutually_exclusive_group()
+    storage.add_argument("--data-image", type=Path, help="persistent ext2 data image to attach")
+    storage.add_argument("--data-gib", type=int, choices=range(1, MAX_DATA_GIB + 1), metavar="GIB",
+                         help="attach a numbered data image (default: 32 GiB)")
+    parser.add_argument("--data-format", choices=("qcow2", "raw"), help="override the disk container format")
+    memory = parser.add_mutually_exclusive_group()
+    memory.add_argument("--ram-mib", type=int, help="fixed guest RAM in MiB (64–8192, default: 4096)")
+    memory.add_argument("--ram-gib", type=int, choices=(4, 8), help="fixed guest RAM preset in GiB")
     parser.add_argument("--vram-mib", type=int, choices=(16, 32, 64, 128, 256, 512),
                         default=512, help="Standard VGA memory in MiB (default: 512)")
     args = parser.parse_args()
-    if args.ram_mib < 64:
-        parser.error("--ram-mib must be at least 64")
-    machine = ("-m", str(args.ram_mib), "-vga", "none",
+    ram_mib = args.ram_gib * 1024 if args.ram_gib is not None else args.ram_mib
+    if ram_mib is None:
+        ram_mib = DEFAULT_RAM_MIB
+    if not 64 <= ram_mib <= MAX_RAM_MIB:
+        parser.error(f"--ram-mib must be between 64 and {MAX_RAM_MIB}")
+    machine = ("-m", str(ram_mib), "-vga", "none",
                "-device", f"VGA,vgamem_mb={args.vram_mib}")
-    args.uefi |= args.calculator
-    startup = ("-fw_cfg", "name=opt/ddos/calculator,string=1") if args.calculator else ()
+    startup_app = "runit" if args.runit else "calculator" if args.calculator else None
+    args.uefi |= startup_app is not None
+    startup = ("-fw_cfg", f"name=opt/ddos/{startup_app},string=1") if startup_app else ()
     debug = ()
     if args.debug_log:
         debug = ("-debugcon", f"file:{args.debug_log.resolve().as_posix()}")
@@ -73,11 +95,20 @@ def main():
         raise SystemExit("DDOS image is missing. Run python build.py first.")
     qemu = find_qemu(args.uefi)
     if qemu is None:
-        raise SystemExit("QEMU was not found. Install QEMU and add it to PATH.")
+        hint = "Install qemu-system-x86." if arch_linux() else "Install QEMU and add it to PATH."
+        raise SystemExit(f"QEMU was not found. {hint}")
 
     data_disk = ()
-    if (ROOT / DATA).is_file():
-        data_disk = ("-drive", f"file={DATA.as_posix()},format=raw,if=ide,index=1")
+    data_path = args.data_image or DATA
+    if args.data_image is None and (args.data_gib is not None or args.data_format):
+        data_path = data_image_path(args.data_gib or MAX_DATA_GIB, args.data_format or "qcow2")
+    image_format = args.data_format or data_image_format(data_path)
+    data_image = ROOT / data_path
+    if data_image.is_file():
+        option = data_image.as_posix().replace(",", ",,")
+        data_disk = ("-drive", f"file={option},format={image_format},if=ide,index=1")
+    else:
+        parser.error(f"data image was not found: {data_image}. Run python build.py or pass --data-image")
     usb = ()
     if args.usb_image:
         image = args.usb_image.resolve()
@@ -97,7 +128,7 @@ def main():
                 shutil.copyfile(system_image, system_copy)
                 system_option = system_copy.as_posix().replace(",", ",,")
                 data_disk += ("-drive", f"file={system_option},format=raw,if=ide,index=2")
-            elif args.calculator or args.system_image != SYSTEM:
+            elif startup_app or args.system_image != SYSTEM:
                 raise SystemExit(f"DDOS system image was not found: {system_image}")
             if args.uefi:
                 code, variables = find_firmware(qemu)

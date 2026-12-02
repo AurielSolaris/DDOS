@@ -22,7 +22,8 @@ Enter runs the command, Up and Down recall commands, Ctrl+L clears the
 screen, and Ctrl+C cancels the current input. The terminal commands use
 a simulated filesystem in the browser.
 
-The Get started page links to the native DDOS build instructions.
+The Get started page documents the native DDOS build, the 32 GiB QCOW2
+data disk, the fixed 4 and 8 GiB QEMU RAM presets, and runit desktop startup.
 
 The app manifest and icons are under public/. The PNGs are generated from
 public/icons/ddos.svg by scripts/rasterize_icons.py using resvg-py.

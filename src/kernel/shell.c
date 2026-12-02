@@ -309,6 +309,34 @@ static void rename_entry(char *old)
     report(ext2_rename(directory_for(source), from, directory_for(dest), name));
 }
 
+static void memory_info(void)
+{
+    uint32_t installed = platform_ram_kib();
+    if (installed) {
+        print("Configured RAM: ");
+        number(installed / 1024);
+        print(" MiB\r\n");
+    } else {
+        print("Configured RAM unavailable\r\n");
+    }
+    print("Native tasks use a reserved low-memory arena.\r\n");
+}
+
+static void disk_info(void)
+{
+    for (enum volume volume = VFS_B; volume <= VFS_E; ++volume) {
+        uint32_t total, free;
+        if (!vfs_ext2(volume) || !vfs_select(volume) || !ext2_space_kib(&total, &free))
+            continue;
+        platform_putc('A' + volume);
+        print(": ");
+        number(total);
+        print(" KiB total, ");
+        number(free);
+        print(ext2_writable() ? " KiB free\r\n" : " KiB free (read-only)\r\n");
+    }
+}
+
 static void help(void)
 {
     print("Files\r\n"
@@ -324,9 +352,12 @@ static void help(void)
           "System\r\n"
           "  CLS                Clear the screen\r\n"
           "  ECHO [text]        Print text\r\n"
+          "  MEM                Show configured RAM\r\n"
+          "  DISKS              Show ext2 volume capacity and free space\r\n"
           "  VER                Show version and CPU mode\r\n"
           "  RUN [path]         Run a native ELF or the C demo\r\n"
           "  CALC               Open the desktop calculator (UEFI)\r\n"
+          "  RUNIT              Start experimental runit as PID 1\r\n"
           "  NANOWM             Start the Nano-X desktop (UEFI)\r\n"
           "  SHUTDOWN           Power off the VM\r\n"
           "  REBOOT             Restart the VM\r\n"
@@ -346,8 +377,14 @@ static void command(char *line)
 
     if (equals(line, "VER")) {
         print("DDOS (DOS Derived OS), MS-DOS 4.00 port\r\n32-bit protected mode\r\n");
+    } else if (equals(line, "MEM")) {
+        memory_info();
+    } else if (equals(line, "DISKS")) {
+        disk_info();
     } else if (equals(line, "RUN")) {
         native_start(directory_for('D'), *arguments ? arguments : "/bin/ddosapp", false);
+    } else if (equals(line, "RUNIT")) {
+        native_init_session();
     } else if (equals(line, "NANOWM")) {
         native_desktop(directory_for('D'), 0);
     } else if (equals(line, "CALC")) {
@@ -402,7 +439,9 @@ void kernel_main(void)
     print("DDOS - DOS Derived OS\r\n");
     if (vfs_select(VFS_D))
         print(ext2_writable() ? "D: ext2\r\n" : "D: ext2 (read-only)\r\n");
-    if (platform_calculator_boot())
+    if (platform_boot_option("opt/ddos/runit"))
+        native_init_session();
+    else if (platform_boot_option("opt/ddos/calculator"))
         native_desktop(EXT2_ROOT, "/bin/calculator");
     for (;;) {
         char line[128];

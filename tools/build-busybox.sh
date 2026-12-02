@@ -5,7 +5,7 @@ root="$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)"
 reference="$root/.ref/busybox"
 build_dir="$root/build"
 revision="$(git -C "$reference" rev-parse --short HEAD)"
-source_dir="$build_dir/busybox-src-lf-$revision"
+source_dir="$build_dir/busybox-src-lf-$(uname -s)-$revision"
 if [ ! -f "$source_dir/Makefile" ]; then
     mkdir -p "$source_dir"
     git -c core.autocrlf=false -c core.eol=lf -C "$reference" archive HEAD | tar -xf - -C "$source_dir"
@@ -75,7 +75,7 @@ awk -F= '
 mv .config.ddos .config
 yes '' | make oldconfig
 for option in HUSH HUSH_INTERACTIVE FEATURE_EDITING SH_IS_HUSH FEATURE_SH_STANDALONE \
-    LFS HUSH_IF HUSH_EXPORT HUSH_TEST BC DC DATE TIME SLEEP LS CAT CP MV RM MKDIR RMDIR PWD ECHO CLEAR GREP HEAD TAIL WC TEST TRUE FALSE; do
+    LFS HUSH_IF HUSH_LOOPS HUSH_EXPORT HUSH_TEST BC DC DATE TIME SLEEP LS CAT CP MV RM MKDIR RMDIR PWD ECHO CLEAR GREP HEAD TAIL WC TEST TRUE FALSE; do
     grep -qx "CONFIG_$option=y" .config
 done
 make -j 8 "CC=clang --target=i686-unknown-linux-musl --gcc-install-dir=$gcc_install_dir" \
