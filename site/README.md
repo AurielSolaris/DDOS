@@ -22,6 +22,7 @@ Enter runs the command, Up and Down recall commands, Ctrl+L clears the
 screen, and Ctrl+C cancels the current input. The terminal commands use
 a simulated filesystem in the browser.
 
+The Docs section provides a component index and deep links at `/#/docs/<component>`.
 The Get started page documents the native DDOS build, the 32 GiB QCOW2
 data disk, the fixed 4 and 8 GiB QEMU RAM presets, and runit desktop startup.
 

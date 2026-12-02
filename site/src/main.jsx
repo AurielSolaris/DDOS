@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { createHashHistory, createRootRoute, createRoute, createRouter, Link, Outlet, RouterProvider } from '@tanstack/react-router'
 import { Check, CircuitBoard, Code2, Copy, Cpu, FolderTree, Github, HardDrive, Layers3, Monitor, Play, Terminal } from 'lucide-react'
 import { Desktop, Mark } from './desktop'
+import { Specification } from './specification'
 import './style.scss'
 
 const source = 'https://github.com/AurielSolaris/DDOS'
@@ -19,6 +20,7 @@ function Layout() {
             <nav aria-label="Main navigation">
                 <Link to="/" activeOptions={{ exact: true }}>Overview</Link>
                 <Link to="/desktop">Desktop</Link>
+                <Link to="/docs">Docs</Link>
                 <Link to="/get-started">Get started</Link>
             </nav>
             <SourceLink className="header-source">GitHub</SourceLink>
@@ -34,14 +36,14 @@ function Layout() {
 
 const facts = [
     [Cpu, '32-bit x86', 'EDOS kernel'],
-    [CircuitBoard, 'BIOS + UEFI', 'Two boot paths'],
+    [CircuitBoard, 'BIOS + UEFI', 'Optional runit PID 1'],
     [HardDrive, '32 GiB', 'Persistent ext2 disk'],
-    [Layers3, 'Nano-X', 'Graphical desktop'],
+    [Layers3, '4 or 8 GiB', 'Fixed QEMU RAM presets'],
 ]
 
 const features = [
-    [Monitor, 'A desktop with room to work.', 'Floating NanoWM windows, a searchable launcher, and frosted panels sit above your choice of wallpaper. The taskbar keeps the clock and app menu in reach.'],
-    [FolderTree, 'Familiar drive letters.', 'Browse system files on B:/ and keep personal files on D:/. The native desktop includes File Manager, Notepad, Calendar, Clock, and Calculator.'],
+    [Monitor, 'A desktop with room to work.', 'NanoWM provides floating windows, a searchable launcher, and frosted panels. Inter desktop text and the JetBrains Mono UEFI console are antialiased.'],
+    [FolderTree, 'Familiar drive letters.', 'Browse system files on B:/ and keep personal files on D:/. File Manager, Notepad, Calendar, Clock, Calculator, Settings, Task Manager, and Snake are included.'],
     [Code2, 'Built close to the hardware.', 'The EDOS kernel is written in C and NASM. The project supports a 32-bit native ELF environment and runs DOS COM and MZ programs through its BIOS path.'],
 ]
 
@@ -75,7 +77,7 @@ function Overview() {
                     <Link className="button button--primary" to="/desktop"><Play size={16} fill="currentColor"/> Try the desktop</Link>
                     <SourceLink/>
                 </div>
-                <p className="hero-footnote">Open source <span/> Built for x86</p>
+                <p className="hero-footnote"><Link to="/docs">Read the DDOS specification</Link></p>
             </div>
             <Desktop/>
         </section>
@@ -149,8 +151,10 @@ const rootRoute = createRootRoute({ component: Layout, notFoundComponent: NotFou
 const overviewRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Overview })
 const desktopRoute = createRoute({ getParentRoute: () => rootRoute, path: 'desktop', component: DesktopPage })
 const startedRoute = createRoute({ getParentRoute: () => rootRoute, path: 'get-started', component: GetStarted })
+const docsRoute = createRoute({ getParentRoute: () => rootRoute, path: 'docs', component: Specification })
+const componentRoute = createRoute({ getParentRoute: () => rootRoute, path: 'docs/$component', component: Specification })
 const router = createRouter({
-    routeTree: rootRoute.addChildren([overviewRoute, desktopRoute, startedRoute]),
+    routeTree: rootRoute.addChildren([overviewRoute, desktopRoute, startedRoute, docsRoute, componentRoute]),
     history: createHashHistory(),
     scrollRestoration: true,
 })

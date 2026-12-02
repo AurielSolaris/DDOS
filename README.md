@@ -11,6 +11,20 @@ React, TanStack Router, SCSS, and a WebGL wallpaper with a CSS fallback.
 It includes an interactive desktop preview with draggable app windows,
 a keyboard-driven simulated terminal, and a QEMU build guide.
 
+The [DDOS specification](https://dos-extend.vercel.app/#/docs) explains
+the firmware handoff, memory and privilege model, DOS and native ABIs,
+filesystems, drivers and IPC, runit, graphics, desktop apps, and build
+artifacts. Each component page describes its execution flow, interfaces,
+current limits, and source files.
+
+| Capability | Current implementation |
+| --- | --- |
+| VM memory and storage | 4 GiB fixed guest RAM by default, with an 8 GiB preset and a 32 GiB persistent QCOW2 disk. Native tasks use a reserved low-memory arena. |
+| Init | `python boot.py --runit` runs runit as PID 1. Type `desktop` in BusyBox to launch the UI, then press Esc to return to the same shell. |
+| Desktop apps | Calculator, Calendar, Clock, Notepad, File Manager, Settings, Task Manager, and Snake. |
+| UI | Nano-X and NanoWM with a searchable launcher, frosted panels, 75–125% app scaling, and CPU or SSE2 presentation. Inter desktop text and the JetBrains Mono UEFI console use grayscale antialiasing. |
+
+
 ```sh
 cd site
 bun install

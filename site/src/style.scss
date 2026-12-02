@@ -325,3 +325,53 @@ p { margin: 0; }
   .site-footer p { width: 100%; order: 1; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
+
+.hero-footnote a { color: $blue; text-decoration: underline; text-underline-offset: .22rem; }
+
+.specification {
+  .section-heading > p { max-width: 46rem; color: $muted; line-height: 1.6; }
+}
+.specification-layout {
+  display: grid; grid-template-columns: 14rem minmax(0, 1fr); align-items: start; gap: 2rem;
+}
+.specification-nav {
+  display: grid; gap: .2rem; padding: .65rem; border: 1px solid $line;
+  border-radius: .8rem; background: #101a2d;
+  a {
+    padding: .6rem .7rem; border-radius: .4rem; color: $muted; line-height: 1.3;
+    &:hover, &[data-status='active'] { color: $ink; background: #1b3050; }
+  }
+}
+.specification-index {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem;
+  h2 { margin: 0 0 .45rem; font-size: 1.15rem; }
+  h2 a { display: flex; align-items: center; justify-content: space-between; gap: .65rem; }
+  svg { color: $blue; flex: 0 0 auto; }
+  a:hover { color: $blue; }
+}
+.specification-article {
+  max-width: 50rem; min-width: 0;
+  h2 { margin: 0 0 .65rem; font-size: clamp(1.65rem, 4vw, 2.4rem); letter-spacing: -.04em; }
+  h3 { margin: 1.65rem 0 .65rem; font-size: 1.1rem; }
+  p, li, dd { color: $muted; line-height: 1.6; }
+  a { color: $blue; text-decoration: underline; text-underline-offset: .2rem; }
+}
+.specification-flow { padding-left: 1.4rem; }
+.specification-flow li + li { margin-top: .45rem; }
+.specification-fields {
+  margin: 0; border: 1px solid $line; border-radius: .7rem; background: #101a2d;
+  > div { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr); gap: .7rem; padding: .7rem .85rem; }
+  > div + div { border-top: 1px solid $line; }
+  dt { font-weight: 650; }
+  dd { margin: 0; overflow-wrap: anywhere; }
+}
+.specification-sources { padding-left: 1.2rem; overflow-wrap: anywhere; }
+
+@media (max-width: 52rem) {
+  .specification-layout { grid-template-columns: 1fr; gap: 1.25rem; }
+  .specification-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 34rem) {
+  .site-header nav { flex-wrap: wrap; }
+  .specification-index, .specification-fields > div { grid-template-columns: 1fr; }
+}
