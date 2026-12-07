@@ -122,7 +122,7 @@ void native_clock_start(void)
 {
     master_mask = inb(0x21);
     slave_mask = inb(0xa1);
-    bios_clock = platform_can_run();
+    bios_clock = platform_uses_bios();
     if (!bios_clock)
         pic_setup(0x20, 0x28, 0xfe, 0xff);
     outb(PIT_MODE, 0x34);

@@ -5,10 +5,13 @@
 #include "console_keys.h"
 #include "console.h"
 #include "desktop_status.h"
+#include "doas.h"
+#include "dos.h"
 #include "ext2.h"
 #include "vfs.h"
 #include "x86_domains.h"
 #include "platform.h"
+#include "process_status.h"
 
 enum {
     ENOENT = 2, EIO = 5, ENOEXEC = 8, EBADF = 9, ENOMEM = 12, EACCES = 13, EFAULT = 14,
@@ -29,6 +32,8 @@ enum {
     FILE_LOCK_SHARED = 1u << 29, FILE_LOCK_EXCLUSIVE = 1u << 30,
 };
 
+enum console_role { CONSOLE_NORMAL, CONSOLE_DOAS, CONSOLE_DOS };
+
 enum task_state { FREE, RUNNABLE, WAIT_CHILD, WAIT_IO, WAIT_DESKTOP, ZOMBIE };
 
 struct file {
@@ -45,10 +50,13 @@ struct signal_action {
 
 struct process {
     char name[20];
-    bool can_power, desktop_member;
+    bool can_power, desktop_member, may_doas, dos_runner;
+    uint32_t dos_memory;
+    unsigned disk_grant;
     struct native_space space;
     uint32_t cwd, brk, heap_start, mmap_end, tid_address;
     uint32_t pid, parent, group, session, status;
+    uint32_t cpu_millis;
     struct signal_action actions[32];
     uint32_t pending, mask[2], saved_mask[2];
     struct native_frame saved_frame;
@@ -83,7 +91,7 @@ struct local_socket {
 struct native_runtime {
     struct process tasks[TASKS];
     struct file files[FILE_COUNT];
-    uint32_t next_pid, now, installed_kib;
+    uint32_t next_pid, now, installed_kib, busy_millis;
     uint8_t key, ui_scale;
     struct process *desktop_server, *desktop_manager, *desktop_owner;
     bool launch_manager, init, console_cr, console_reverse;
@@ -103,6 +111,7 @@ _Static_assert(sizeof(struct native_runtime) <= DDOS_X86_NATIVE_METADATA_PAGES *
                "runtime metadata exceeds the firmware reservation");
 
 _Static_assert(TASKS <= DDOS_STATUS_TASKS, "desktop status must fit the task table");
+_Static_assert(TASKS <= DDOS_PROCESS_SLOTS, "process status must fit the task table");
 static struct native_runtime *runtime;
 
 static void zero(void *target, unsigned count)
@@ -467,7 +476,12 @@ static unsigned console_key(void)
             return 0;
         runtime->key = scan & 0xff;
         if (!runtime->key) {
-            switch (scan >> 8) {
+            unsigned code = scan >> 8;
+            if (code >= 0x3b && code <= 0x44) {
+                runtime->key = DDOS_KEY_F1 + code - 0x3b;
+                continue;
+            }
+            switch (code) {
             case 0x48: runtime->key = DDOS_KEY_UP; break;
             case 0x50: runtime->key = DDOS_KEY_DOWN; break;
             case 0x49: runtime->key = DDOS_KEY_PAGE_UP; break;
@@ -522,7 +536,8 @@ static int openat(struct process *p, uint32_t dirfd, uint32_t address, uint32_t 
                 if (flags & (O_CREAT | O_TRUNC | O_APPEND))
                     return -EINVAL;
                 if (flags & 3) {
-                    if (!vfs_disk_writable(number - PHYSICAL_DISK_NODE))
+                    if (p->dos_runner || p->disk_grant != number ||
+                        !vfs_disk_writable(number - PHYSICAL_DISK_NODE))
                         return -EACCES;
                     for (unsigned i = 0; i < FILE_COUNT; ++i) {
                         const struct file *other = &runtime->files[i];
@@ -758,8 +773,11 @@ static int io_write(struct process *p, uint32_t number, uint32_t address, uint32
         return size;
     }
     const struct block_device *disk = physical_disk(file);
-    if (disk)
+    if (disk) {
+        if (p->dos_runner || p->disk_grant != file->inode)
+            return -EACCES;
         return disk_io(file, disk, 0, source, size);
+    }
     if (file->volume == VFS_DEV) {
         if (file->inode == 4)
             return -EINVAL;
@@ -1340,6 +1358,9 @@ static int exec_image(struct process *p, const char *path, uint32_t argv, uint32
     if (!native_load_elf(space, &info, &elf))
         return -ENOEXEC;
     p->can_power = false;
+    p->may_doas = false;
+    p->dos_runner = false;
+    p->dos_memory = 0;
     zero(p->name, sizeof(p->name));
     unsigned pos = 0;
     while (pos + 1 < sizeof(p->name) && basename[pos]) {
@@ -1411,7 +1432,9 @@ static int fork_task(struct process *parent)
     child->parent = parent->pid;
     child->tid_address = 0;
     child->can_power = false;
+    child->may_doas = false;
     child->pending = 0;
+    child->cpu_millis = 0;
     child->deadline_set = false;
     for (unsigned i = 0; i < FD_COUNT; ++i) {
         struct file *file = fd(child, i);
@@ -1739,9 +1762,11 @@ static int sleep_task(struct process *p, const struct native_frame *r)
 static int clock_time(struct process *p, const struct native_frame *r)
 {
     bool timeval = r->eax == 78;
-    if (!timeval && r->ebx != 0 && r->ebx != 1 && r->ebx != 4)
+    if (!timeval && r->ebx > 4)
         return -EINVAL;
+    bool cpu_clock = !timeval && (r->ebx == 2 || r->ebx == 3);
     bool realtime = timeval || !r->ebx;
+    uint32_t millis = cpu_clock ? p->cpu_millis : runtime->now;
     uint32_t base = realtime ? native_epoch() : 0;
     if (realtime && !base)
         return -EIO;
@@ -1753,11 +1778,11 @@ static int clock_time(struct process *p, const struct native_frame *r)
         return -EFAULT;
     if (wide)
         zero(time, 16);
-    uint32_t seconds = base + runtime->now / 1000;
+    uint32_t seconds = base + millis / 1000;
     if (!wide && seconds > INT32_MAX)
         return -75;
     write32(time, seconds);
-    write32(time + (wide ? 8 : 4), (runtime->now % 1000) * (timeval ? 1000 : 1000000));
+    write32(time + (wide ? 8 : 4), (millis % 1000) * (timeval ? 1000 : 1000000));
     return 0;
 }
 
@@ -2068,6 +2093,54 @@ static int device_ioctl(struct process *p, const struct native_frame *r)
     return 0;
 }
 
+static unsigned task_capacity_kib(void)
+{
+    return (TASKS * NATIVE_PAGES + (runtime->desktop_server ? NATIVE_MAX_PAGES - NATIVE_PAGES : 0))
+           * (NATIVE_PAGE / 1024);
+}
+
+static unsigned task_mapped_kib(const struct process *task)
+{
+    unsigned mapped = 0;
+    for (unsigned page = 0; page < task->space.capacity / NATIVE_PAGE; ++page)
+        if (task->space.access[page] & 1)
+            mapped += NATIVE_PAGE / 1024;
+    return mapped;
+}
+
+static int process_status(struct process *caller, uint32_t address)
+{
+    struct ddos_process_status status;
+    uint8_t *output = user(caller, address, sizeof(status), true);
+    if (!output)
+        return -EFAULT;
+
+    zero(&status, sizeof(status));
+    status.uptime_millis = runtime->now;
+    status.busy_millis = runtime->busy_millis;
+    status.task_capacity_kib = task_capacity_kib();
+    for (unsigned i = 0; i < TASKS; ++i) {
+        const struct process *task = &runtime->tasks[i];
+        if (task->state == FREE)
+            continue;
+        struct ddos_process_info *info = &status.tasks[status.task_count++];
+        info->pid = task->pid;
+        info->parent = task->parent;
+        info->cpu_millis = task->cpu_millis;
+        info->layer = task->space.frame.cs & 3;
+        if (task->state != ZOMBIE) {
+            info->mapped_kib = task_mapped_kib(task);
+            info->reserved_kib = task->space.capacity / 1024;
+        }
+        info->state = task->state == RUNNABLE ? DDOS_PROCESS_RUNNING :
+                      task->state == ZOMBIE ? DDOS_PROCESS_ZOMBIE : DDOS_PROCESS_SLEEPING;
+        copy((uint8_t *)info->name, (const uint8_t *)task->name, sizeof(info->name));
+        status.mapped_kib += info->mapped_kib;
+    }
+    copy(output, (const uint8_t *)&status, sizeof(status));
+    return 0;
+}
+
 static int desktop_status(struct process *caller, uint32_t address)
 {
     struct ddos_desktop_status status;
@@ -2077,7 +2150,7 @@ static int desktop_status(struct process *caller, uint32_t address)
 
     zero(&status, sizeof(status));
     status.installed_kib = runtime->installed_kib;
-    status.task_capacity_kib = (TASKS * NATIVE_PAGES + (runtime->desktop_server ? NATIVE_MAX_PAGES - NATIVE_PAGES : 0)) * (NATIVE_PAGE / 1024);
+    status.task_capacity_kib = task_capacity_kib();
     status.uptime_seconds = runtime->now / 1000;
     const struct native_fb *fb = native_framebuffer();
     if (fb) {
@@ -2091,10 +2164,7 @@ static int desktop_status(struct process *caller, uint32_t address)
         struct ddos_desktop_task *info = &status.tasks[status.task_count++];
         info->pid = task->pid;
         copy((uint8_t *)info->name, (const uint8_t *)task->name, sizeof(info->name));
-        for (unsigned page = 0; page < task->space.capacity / NATIVE_PAGE; ++page) {
-            if (task->space.access[page] & 1)
-                info->mapped_kib += NATIVE_PAGE / 1024;
-        }
+        info->mapped_kib = task_mapped_kib(task);
         status.mapped_kib += info->mapped_kib;
     }
     copy(output, (const uint8_t *)&status, sizeof(status));
@@ -2103,11 +2173,180 @@ static int desktop_status(struct process *caller, uint32_t address)
 
 static int start_desktop(struct process *owner);
 
+static int doas_exec(struct process *p, uint32_t command_address, uint32_t device_address,
+                     uint32_t dos_address)
+{
+    if (!p->may_doas)
+        return -EACCES;
+    p->may_doas = false;
+    char command[256], device[256];
+    int result = copy_path(p, command_address, command);
+    if (!result)
+        result = copy_path(p, device_address, device);
+    if (result)
+        return result;
+
+    bool dos = same(command, "dos");
+    const char *program;
+    if (dos)
+        program = "B:/bin/dosvm";
+    else if (same(command, "cfdisk"))
+        program = "B:/bin/cfdisk";
+    else if (same(command, "auto-part"))
+        program = "B:/bin/auto-part";
+    else
+        return -EACCES;
+
+    struct vfs_path route = native_path(device, p->cwd_volume);
+    unsigned disk_node = route.volume == VFS_DEV ? node(virtual_name(route.name)) : 0;
+    if (disk_node < PHYSICAL_DISK_NODE)
+        return -ENODEV;
+    if (!vfs_disk_writable(disk_node - PHYSICAL_DISK_NODE))
+        return -EACCES;
+
+    char dos_program[256];
+    if (dos && (result = copy_path(p, dos_address, dos_program)))
+        return result;
+    const char *const arguments[] = {dos ? dos_program : device, dos ? "" : 0, 0};
+    result = exec_image(p, program, 0, 0, arguments);
+    if (result)
+        return result;
+    p->disk_grant = disk_node;
+    p->dos_runner = dos;
+    if (!dos)
+        native_space_elevate(&p->space);
+    return 0;
+}
+
+static int native_dos_load(struct process *p, const struct native_frame *r)
+{
+    if (!p->dos_runner || p->dos_memory)
+        return -EACCES;
+    char program[256], arguments[256];
+    int error = copy_path(p, r->ebx, program);
+    if (error)
+        return error;
+    error = copy_path(p, r->ecx, arguments);
+    if (error && error != -ENOENT)
+        return error;
+    uint8_t *memory = user(p, r->edx, DOS_MEMORY_SIZE, true);
+    uint8_t *out = user(p, r->esi, sizeof(struct dos_start), true);
+    struct dos_start start;
+    if (!memory || !out)
+        return -EFAULT;
+    if (!dos_load(program, arguments, memory, &start))
+        return -ENOEXEC;
+    copy(out, (const uint8_t *)&start, sizeof(start));
+    p->dos_memory = r->edx;
+    dos_files_begin(p->cwd);
+    return 0;
+}
+
+static uint8_t *dos_span(uint8_t *memory, unsigned segment, unsigned offset, unsigned count)
+{
+    unsigned address = segment * 16u + offset - DOS_MEMORY_BASE;
+    if (address >= DOS_MEMORY_SIZE || count > DOS_MEMORY_SIZE - address ||
+        count > DOS_MEMORY_SIZE - offset)
+        return 0;
+    return memory + address;
+}
+
+static unsigned dos_disk_call(struct process *p, struct dos_frame *f, uint8_t *memory)
+{
+    enum { HEADS = 16, TRACK = 63 };
+    if (!p->disk_grant || (f->dx & 255) != 0x80)
+        return 1;
+    unsigned number = p->disk_grant - PHYSICAL_DISK_NODE;
+    const struct block_device *disk = vfs_disk(number);
+    if (!vfs_disk_writable(number))
+        return 3;
+
+    unsigned op = f->ax >> 8;
+    unsigned cylinders = disk->sectors / (HEADS * TRACK);
+    if (cylinders > 1024)
+        cylinders = 1024;
+    if (!op)
+        return 0;
+    if (op == 8) {
+        unsigned last = cylinders ? cylinders - 1 : 0;
+        f->cx = (last & 255) << 8 | (last >> 2 & 0xc0) | TRACK;
+        f->dx = (HEADS - 1) << 8 | 1;
+        return 0;
+    }
+    if (op == 0x41 && f->bx == 0x55aa) {
+        f->ax = 0x2100;
+        f->bx = 0xaa55;
+        f->cx = 1;
+        return 0;
+    }
+
+    unsigned count, segment, offset;
+    uint32_t lba;
+    if (op == 2 || op == 3) {
+        unsigned cylinder = (f->cx >> 8) | (f->cx & 0xc0) << 2;
+        unsigned sector = f->cx & 63, head = f->dx >> 8;
+        if (!sector || sector > TRACK || head >= HEADS || cylinder >= cylinders)
+            return 4;
+        lba = (cylinder * HEADS + head) * TRACK + sector - 1;
+        count = f->ax & 255;
+        segment = f->es;
+        offset = f->bx;
+    } else if (op == 0x42 || op == 0x43) {
+        const uint8_t *packet = dos_span(memory, f->ds, f->si, 16);
+        if (!packet || packet[0] != 16 || packet[1] || read32(packet + 12) ||
+            (op == 0x43 && (f->ax & 255)))
+            return 1;
+        count = read16(packet + 2);
+        offset = read16(packet + 4);
+        segment = read16(packet + 6);
+        lba = read32(packet + 8);
+    } else {
+        return 1;
+    }
+
+    if (!count || count > 127 || lba >= disk->sectors || count > disk->sectors - lba)
+        return 4;
+    uint8_t *buffer = dos_span(memory, segment, offset, count * BLOCK_SECTOR_BYTES);
+    if (!buffer)
+        return 9;
+    native_space_elevate(&p->space);
+    bool write = op == 3 || op == 0x43;
+    bool ok = write ? block_write(disk, lba, count, buffer) && block_flush(disk)
+                    : block_read(disk, lba, count, buffer);
+    return ok ? 0 : 0x20;
+}
+
+static int native_dos_call(struct process *p, const struct native_frame *r)
+{
+    if (!p->dos_runner || !p->dos_memory)
+        return -EACCES;
+    uint8_t *memory = user(p, p->dos_memory, DOS_MEMORY_SIZE, true);
+    uint8_t *registers = user(p, r->ecx, sizeof(struct dos_frame), true);
+    if (!memory || !registers)
+        return -EFAULT;
+    struct dos_frame frame;
+    copy((uint8_t *)&frame, registers, sizeof(frame));
+    if (r->ebx == 0x21) {
+        dos_file_interrupt(&frame, memory);
+    } else if (r->ebx == 0x13) {
+        bool handshake = (frame.ax >> 8) == 0x41;
+        unsigned status = dos_disk_call(p, &frame, memory);
+        if (status || !handshake)
+            frame.ax = status << 8 | (frame.ax & 255);
+        frame.flags = (frame.flags & ~1u) | !!status;
+    } else {
+        return -EINVAL;
+    }
+    copy(registers, (const uint8_t *)&frame, sizeof(frame));
+    return 0;
+}
+
 static int syscall(struct process *p)
 {
     struct native_frame *r = &p->space.frame;
     switch (r->eax) {
     case DDOS_DESKTOP_START: return start_desktop(p);
+    case DDOS_GET_PROCESS_STATUS: return process_status(p, r->ebx);
     case DDOS_GET_STATUS: return desktop_status(p, r->ebx);
     case DDOS_GET_GRAPHICS: {
         uint8_t *out = user(p, r->ebx, sizeof(runtime->graphics), true);
@@ -2165,7 +2404,10 @@ static int syscall(struct process *p)
         else
             return -EINVAL;
         return -ENODEV;
-    case 2: return fork_task(p);
+    case DDOS_DOAS_EXEC: return doas_exec(p, r->ebx, r->ecx, r->edx);
+    case DDOS_DOS_LOAD: return native_dos_load(p, r);
+    case DDOS_DOS_CALL: return native_dos_call(p, r);
+    case 2: return p->disk_grant || p->dos_runner ? -EACCES : fork_task(p);
     case 3: return io_read(p, r->ebx, r->ecx, r->edx);
     case 4: return io_write(p, r->ebx, r->ecx, r->edx);
     case 5: return openat(p, AT_FDCWD, r->ebx, r->ecx);
@@ -2175,6 +2417,8 @@ static int syscall(struct process *p)
         close_fd(p, r->ebx);
         return 0;
     case 11: {
+        if (p->disk_grant || p->dos_runner)
+            return -EACCES;
         char path[256];
         int error = copy_path(p, r->ebx, path);
         if (error)
@@ -2438,8 +2682,10 @@ static void stop_desktop(int result)
     owner->state = RUNNABLE;
 }
 
-static void native_session(uint32_t directory, const char *path, bool quiet, bool desktop,
-                           const char *desktop_app, bool init, const char *const *arguments)
+static void native_session(enum volume volume, uint32_t directory, const char *path,
+                           bool quiet, bool desktop,
+                           const char *desktop_app, bool init, const char *const *arguments,
+                           enum console_role role)
 {
     runtime = native_init();
     if (!runtime) {
@@ -2463,7 +2709,7 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
         ? DDOS_RENDER_SSE2 : DDOS_RENDER_SOFTWARE;
     struct process *initial = &runtime->tasks[0];
     initial->cwd = directory;
-    initial->cwd_volume = init ? VFS_B : VFS_D;
+    initial->cwd_volume = volume;
     initial->pid = init ? 1 : 2;
     if (!init)
         initial->session = initial->group = initial->pid;
@@ -2493,6 +2739,8 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
         return;
     }
 
+    initial->may_doas = role == CONSOLE_DOAS;
+    initial->dos_runner = role == CONSOLE_DOS;
     native_clock_start();
     unsigned slot = 0;
     while (initial->state != ZOMBIE) {
@@ -2552,7 +2800,11 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
             }
         }
         struct native_frame *frame = &p->space.frame;
+        uint32_t started = native_millis();
         uint32_t event = native_step(&p->space);
+        runtime->now = native_millis();
+        p->cpu_millis += runtime->now - started;
+        runtime->busy_millis += runtime->now - started;
         if (event == NATIVE_TIMER) {
             slot = (slot + 1) % TASKS;
             continue;
@@ -2580,13 +2832,29 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
 
 void native_start(uint32_t directory, const char *path, bool quiet)
 {
-    native_session(directory, path, quiet, false, 0, false, 0);
+    native_session(VFS_D, directory, path, quiet, false, 0, false, 0, CONSOLE_NORMAL);
     native_clock_stop();
 }
 
-void native_start_args(uint32_t directory, const char *path, const char *const *arguments)
+void native_start_args(enum volume volume, uint32_t directory, const char *path,
+                       const char *const *arguments)
 {
-    native_session(directory, path, false, false, 0, false, arguments);
+    native_session(volume, directory, path, false, false, 0, false, arguments, CONSOLE_NORMAL);
+    native_clock_stop();
+}
+
+void native_console_doas(uint32_t directory, const char *const *arguments)
+{
+    native_session(VFS_D, directory, "B:/bin/doas", false, false, 0, false,
+                   arguments, CONSOLE_DOAS);
+    native_clock_stop();
+}
+
+void native_console_dos(uint32_t directory, const char *program, const char *tail)
+{
+    const char *const arguments[] = {program, tail, 0};
+    native_session(VFS_D, directory, "B:/bin/dosvm", false, false, 0, false,
+                   arguments, CONSOLE_DOS);
     native_clock_stop();
 }
 
@@ -2597,7 +2865,7 @@ void native_init_session(void)
         print("Runit requires BusyBox /bin/sh on B:\r\n");
         return;
     }
-    native_session(EXT2_ROOT, "/bin/runit", false, false, 0, true, 0);
+    native_session(VFS_B, EXT2_ROOT, "/bin/runit", false, false, 0, true, 0, CONSOLE_NORMAL);
     native_clock_stop();
 }
 
@@ -2608,7 +2876,7 @@ void native_desktop(uint32_t directory, const char *app)
         return;
     }
     print("Starting NanoWM. Press Esc to return to DDOS.\r\n");
-    native_session(directory, "/bin/nano-X", false, true, app, false, 0);
+    native_session(VFS_D, directory, "/bin/nano-X", false, true, app, false, 0, CONSOLE_NORMAL);
     native_clock_stop();
     platform_clear();
 }

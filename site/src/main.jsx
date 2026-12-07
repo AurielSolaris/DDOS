@@ -44,7 +44,7 @@ const facts = [
 const features = [
     [Monitor, 'A desktop with room to work.', 'NanoWM provides floating windows, a searchable launcher, and frosted panels. Inter desktop text and the JetBrains Mono UEFI console are antialiased.'],
     [FolderTree, 'Familiar drive letters.', 'Browse system files on B:/ and keep personal files on D:/. File Manager, Notepad, Calendar, Clock, Calculator, Settings, Task Manager, and Snake are included.'],
-    [Code2, 'Built close to the hardware.', 'The EDOS kernel is written in C and NASM. The project supports a 32-bit native ELF environment and runs DOS COM and MZ programs through its BIOS path.'],
+    [Code2, 'Built close to the hardware.', 'The EDOS kernel is written in C and NASM. Native ELF tools include Lua and htop. A Ring 2 emulator runs DOS COM and MZ programs on BIOS and UEFI.'],
 ]
 
 function FeatureCards() {
@@ -105,6 +105,7 @@ function DesktopPage() {
 const steps = [
     ['Get the source', 'Install Python, NASM, LLVM, QEMU, and qemu-img. Graphical UEFI boot also needs EDK II or OVMF firmware.', 'git clone https://github.com/AurielSolaris/DDOS.git\ncd DDOS'],
     ['Build the desktop', 'The build creates a persistent 32 GiB ext2 disk in a QCOW2 container. Follow the full guide for host package requirements.', 'sh tools/setup-references.sh\nsh tools/build-musl.sh\nsh tools/build-busybox.sh\nsh tools/build-runit.sh\nsh tools/build-microwindows.sh\npython build.py --desktop'],
+    ['Build optional console tools', 'Build the DOS emulator, Lua, disk tools, and htop before packaging the system image. Type HTOP at the DDOS prompt to monitor native tasks.', 'sh tools/build-dosvm.sh\nsh tools/build-lua.sh\nsh tools/build-cfdisk.sh\nsh tools/build-htop.sh\npython build.py --desktop'],
     ['Boot and launch', 'The default VM has 4 GiB of fixed guest RAM. At the DDOS prompt, type NANOWM to open the native desktop.', 'python boot.py --uefi'],
     ['Use 8 GiB or runit', 'Select 8 GiB of configured guest RAM with --ram-gib 8. In a runit session, type desktop at the BusyBox prompt.', 'python boot.py --runit --ram-gib 8'],
 ]

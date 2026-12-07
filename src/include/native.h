@@ -1,6 +1,8 @@
 #ifndef DDOS_NATIVE_H
 #define DDOS_NATIVE_H
 
+#include "vfs.h"
+
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -41,6 +43,7 @@ void native_fb_present(unsigned x, unsigned y, unsigned width, unsigned height, 
 
 void *native_init(void);
 void native_space_init(struct native_space *, unsigned slot, bool desktop_server);
+void native_space_elevate(struct native_space *);
 void native_reset_fpu(struct native_space *);
 void native_page(struct native_space *, unsigned slot, unsigned permissions);
 void native_commit(struct native_space *, uint32_t base, uint32_t size);
@@ -53,7 +56,10 @@ uint32_t native_millis(void);
 uint32_t native_epoch(void);
 void native_desktop(uint32_t directory, const char *app);
 void native_init_session(void);
+void native_console_dos(uint32_t directory, const char *program, const char *tail);
+void native_console_doas(uint32_t directory, const char *const *arguments);
 void native_start(uint32_t directory, const char *path, bool quiet);
-void native_start_args(uint32_t directory, const char *path, const char *const *arguments);
+void native_start_args(enum volume volume, uint32_t directory, const char *path,
+                       const char *const *arguments);
 
 #endif

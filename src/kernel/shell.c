@@ -1,5 +1,4 @@
 #include "console.h"
-#include "dos.h"
 #include "ext2.h"
 #include "fat12.h"
 #include "platform.h"
@@ -357,7 +356,11 @@ static void help(void)
           "  VER                Show version and CPU mode\r\n"
           "  RUN [path]         Run a native ELF or the C demo\r\n"
           "  CFDISK [options] disk  Edit a physical disk or disk image\r\n"
-          "  AUTO-PART disk     Partition an empty physical disk\r\n"
+          "  DOAS {CFDISK|AUTO-PART} disk  Administer an unmounted disk\r\n"
+          "  DOS program [tail] Run a COM or MZ EXE in Ring 2\r\n"
+          "  HTOP               Monitor native tasks\r\n"
+          "  LUA [script]       Run Lua or start its interactive prompt\r\n"
+          "  LUAC [options]     Compile Lua scripts to bytecode\r\n"
           "  CALC               Open the desktop calculator (UEFI)\r\n"
           "  RUNIT              Start experimental runit as PID 1\r\n"
           "  NANOWM             Start the Nano-X desktop (UEFI)\r\n"
@@ -365,8 +368,42 @@ static void help(void)
           "  REBOOT             Restart the VM\r\n"
           "  RINGS              Test x86 privilege domains\r\n"
           "  HELP               Show this command list\r\n");
-    if (platform_can_run())
-        print("  <name>.COM/.EXE    Run a DOS program from B:/bin\r\n");
+}
+
+static void launch_native(const char *path, char *line, char selected, bool doas)
+{
+    const char *arguments[8];
+    unsigned count = 0;
+    while (*line) {
+        if (count == 7) {
+            print("Too many arguments\r\n");
+            return;
+        }
+        char *out = line;
+        char quote = 0;
+        arguments[count++] = out;
+        while (*line && (quote || !space(*line))) {
+            char ch = *line++;
+            if (ch == quote)
+                quote = 0;
+            else if (!quote && (ch == '"' || ch == '\''))
+                quote = ch;
+            else
+                *out++ = ch;
+        }
+        if (quote) {
+            print("Unclosed quote\r\n");
+            return;
+        }
+        while (space(*line))
+            ++line;
+        *out = 0;
+    }
+    arguments[count] = 0;
+    if (doas)
+        native_console_doas(directory_for(selected), arguments);
+    else
+        native_start_args(selected - 'A', directory_for(selected), path, arguments);
 }
 
 static void command(char *line)
@@ -385,20 +422,22 @@ static void command(char *line)
         disk_info();
     } else if (equals(line, "RUN")) {
         native_start(directory_for('D'), *arguments ? arguments : "/bin/ddosapp", false);
+    } else if (equals(line, "DOS")) {
+        const char *program = arguments;
+        const char *tail = next_word(arguments);
+        if (*program)
+            native_console_dos(directory_for('D'), program, tail);
+        else
+            print("Usage: DOS program [tail]\r\n");
+    } else if (equals(line, "DOAS")) {
+        launch_native("B:/bin/doas", arguments, 'D', true);
     } else if (equals(line, "CFDISK") || equals(line, "AUTO-PART")) {
-        const char *program = equals(line, "CFDISK") ? "B:/bin/cfdisk" : "B:/bin/auto-part";
-        const char *options[8];
-        unsigned count = 0;
-        while (*arguments && count < 7) {
-            options[count++] = arguments;
-            arguments = next_word(arguments);
-        }
-        if (*arguments) {
-            print("Too many arguments\r\n");
-            return;
-        }
-        options[count] = 0;
-        native_start_args(directory_for('D'), program, options);
+        launch_native(equals(line, "CFDISK") ? "B:/bin/cfdisk" : "B:/bin/auto-part", arguments, 'D', false);
+    } else if (equals(line, "HTOP")) {
+        launch_native("B:/bin/htop", arguments, 'D', false);
+    } else if (equals(line, "LUA") || equals(line, "LUAC")) {
+        char selected = vfs_ext2(drive - 'A') ? drive : 'D';
+        launch_native(equals(line, "LUA") ? "B:/bin/lua" : "B:/bin/luac", arguments, selected, false);
     } else if (equals(line, "RUNIT")) {
         native_init_session();
     } else if (equals(line, "NANOWM")) {
@@ -439,10 +478,13 @@ static void command(char *line)
                upper(line[0]) >= 'A' && upper(line[0]) <= 'E') {
         cd(line);
     } else {
-        const char *program = line;
-        if (upper(line[0]) == 'B' && line[1] == ':')
-            program += 2;
-        if (!dos_run(program, arguments, directory_for('D')))
+        const char *suffix = 0;
+        for (const char *c = line; *c; ++c)
+            if (*c == '.')
+                suffix = c;
+        if (suffix && (equals(suffix, ".COM") || equals(suffix, ".EXE")))
+            native_console_dos(directory_for('D'), line, arguments);
+        else
             print("Bad command or file name\r\n");
     }
 }

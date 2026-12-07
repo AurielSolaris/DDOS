@@ -14,6 +14,8 @@ void vfs_mount(void)
     for (unsigned unit = 0; unit < 2; ++unit) {
         ext2_select(unit);
         ata_block_device(unit, &ata_disks[unit]);
+        if (unit == 1)  /* The system disk backs trusted executables. */
+            ata_disks[unit].write_sectors = 0;
         disk_mounted[unit] = ext2_mount(&ata_disks[unit]);
     }
     if (usb_storage_device(&usb_disk)) {

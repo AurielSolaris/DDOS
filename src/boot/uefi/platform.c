@@ -177,33 +177,9 @@ bool platform_boot_option(const char *option)
     return false;
 }
 
-bool platform_can_run(void)
+bool platform_uses_bios(void)
 {
     return false;
-}
-
-void copy_to_program(unsigned offset, const void *source, unsigned length)
-{
-    (void)offset;
-    (void)source;
-    (void)length;
-    __builtin_trap();
-}
-
-void copy_from_program(void *target, unsigned offset, unsigned length)
-{
-    (void)target;
-    (void)offset;
-    (void)length;
-    __builtin_trap();
-}
-
-unsigned run_program(uint32_t directory, uint32_t entry, uint32_t stack)
-{
-    (void)directory;
-    (void)entry;
-    (void)stack;
-    __builtin_trap();
 }
 
 void uefi_kernel_main(uint32_t kernel_base)

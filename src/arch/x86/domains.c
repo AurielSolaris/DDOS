@@ -195,14 +195,14 @@ static bool build_address_spaces(void)
     return true;
 }
 
-static void prepare_entry(unsigned ring)
+static void prepare_entry(bool probe_port)
 {
     uint8_t *trap_stack = (uint8_t *)((uintptr_t)__domain_stack_top - PAGE);
     for (unsigned i = 0; i < PAGE; ++i)
         trap_stack[i] = 0;
     descriptor(domain_gdt + TSS_SELECTOR, x86_physical_address(tss), sizeof(tss) - 1, 0x89, 0);
     tss[TSS_BYTES + PROBE_PORT / 8] =
-        ring == 1 ? (uint8_t)~(1u << (PROBE_PORT % 8)) : 0xff;
+        probe_port ? (uint8_t)~(1u << (PROBE_PORT % 8)) : 0xff;
 }
 
 static uint32_t run(unsigned ring, const uint8_t *entry, uint32_t argument)
@@ -212,7 +212,7 @@ static uint32_t run(unsigned ring, const uint8_t *entry, uint32_t argument)
         .esp = PAGE - 16, .cs = (ring == 1 ? RING1_CODE : RING2_CODE) | ring,
         .ss = (ring == 1 ? RING1_DATA : RING2_DATA) | ring,
     };
-    prepare_entry(ring);
+    prepare_entry(ring == 1);
     return x86_enter_domain(x86_physical_address(memory->directories[ring - 1]), 0, &frame);
 }
 
@@ -322,6 +322,12 @@ void native_space_init(struct native_space *app, unsigned slot, bool desktop_ser
     app->frame.ss = RING2_DATA | 2;
 }
 
+void native_space_elevate(struct native_space *app)
+{
+    app->frame.cs = RING1_CODE | 1;
+    app->frame.ss = RING1_DATA | 1;
+}
+
 void native_reset_fpu(struct native_space *app)
 {
     for (unsigned i = 0; i < sizeof(app->fpu); ++i)
@@ -346,10 +352,13 @@ void native_commit(struct native_space *app, uint32_t base, uint32_t size)
 uint32_t native_step(struct native_space *app)
 {
     uint32_t limit = (app->base + app->size - 1) >> 12;
-    descriptor(domain_gdt + RING2_CODE, DOMAIN_CODE - app->base, limit, 0xdb, 0xc0);
+    unsigned ring = app->frame.cs & 3;
+    descriptor(domain_gdt + (ring == 1 ? RING1_CODE : RING2_CODE),
+               DOMAIN_CODE - app->base, limit, 0x9b | (ring << 5), 0xc0);
     uint32_t data_limit = app->fb_access ?
         (app->base + app->capacity + framebuffer.size - 1) >> 12 : limit;
-    descriptor(domain_gdt + RING2_DATA, DOMAIN_CODE - app->base, data_limit, 0xd3, 0xc0);
+    descriptor(domain_gdt + (ring == 1 ? RING1_DATA : RING2_DATA),
+               DOMAIN_CODE - app->base, data_limit, 0x93 | (ring << 5), 0xc0);
     unsigned tls_flags = app->tls_limit > 0xfffff ? 0xc0 : 0x40;
     descriptor(domain_gdt + TLS_SELECTOR, DOMAIN_CODE + app->tls_base,
                tls_flags == 0xc0 ? app->tls_limit >> 12 : app->tls_limit, 0xd3, tls_flags);
@@ -383,7 +392,7 @@ uint32_t native_step(struct native_space *app)
         }
         *directory = x86_physical_address(pages) | PRESENT | WRITABLE;
     }
-    prepare_entry(2);
+    prepare_entry(false);
     if (sse)
         x86_restore_fpu(app->fpu);
     native_clock_domain(true);

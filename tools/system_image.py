@@ -5,12 +5,15 @@ from struct import pack_into, unpack_from
 from tempfile import NamedTemporaryFile
 from time import time
 
-from tools.mkext2 import BLOCK, BLOCKS, INODES, ROOT_BLOCK, image, mark
+from tools.mkext2 import BLOCK, INODES, ROOT_BLOCK, image, mark
+
+
+SYSTEM_BLOCKS = BLOCK * 8
 
 
 class SystemImage:
     def __init__(self):
-        self.disk = image()
+        self.disk = image(SYSTEM_BLOCKS)
         self.disk[BLOCK + 120:BLOCK + 136] = b"DDOS_SYSTEM".ljust(16, b"\0")
         self.next_inode = 11
         self.next_block = ROOT_BLOCK + 1
@@ -18,7 +21,7 @@ class SystemImage:
         self.time = int(time())
 
     def block(self, data):
-        if self.next_block >= BLOCKS or len(data) > BLOCK:
+        if self.next_block >= SYSTEM_BLOCKS or len(data) > BLOCK:
             raise ValueError("system.ext2 is full")
         number = self.next_block
         self.next_block += 1
@@ -91,7 +94,7 @@ class SystemImage:
         inodes = memoryview(self.disk)[4 * BLOCK:5 * BLOCK]
         mark(blocks, ROOT_BLOCK, self.next_block - 1)
         mark(inodes, 10, self.next_inode - 1)
-        free_blocks = BLOCKS - self.next_block
+        free_blocks = SYSTEM_BLOCKS - self.next_block
         free_inodes = INODES - self.next_inode + 1
         pack_into("<II", self.disk, BLOCK + 12, free_blocks, free_inodes)
         pack_into("<HHH", self.disk, 2 * BLOCK + 12, free_blocks, free_inodes,
@@ -127,17 +130,16 @@ def install_directory(fs, number, parent, source):
     fs.directory(number, parent, entries)
 
 
-def build_system(output, app, files, busybox, runit=None, microwindows=None, wallpaper=None, *, cfdisk=None, auto_part=None):
+def build_system(output, app, files, busybox, runit=None, microwindows=None, wallpaper=None, *, cfdisk=None, auto_part=None, lua=None, luac=None, doas=None, dosvm=None, htop=None):
     fs = SystemImage()
     binary, configs, temporary, fonts = (fs.reserve_inode() for _ in range(4))
     programs = {"ddosapp": app.read_bytes()}
     if busybox:
         data = static_i386(busybox)
         programs.update(busybox=data, sh=data)
-    if cfdisk:
-        programs["cfdisk"] = static_i386(cfdisk)
-    if auto_part:
-        programs["auto-part"] = static_i386(auto_part)
+    for name, path in (("cfdisk", cfdisk), ("auto-part", auto_part), ("lua", lua), ("luac", luac), ("doas", doas), ("dosvm", dosvm), ("htop", htop)):
+        if path:
+            programs[name] = static_i386(path)
     for source, names in (
         (runit, ("runit", "runit-init", "runsvdir", "runsv", "sv")),
         (microwindows, ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake", "calendar", "clock", "desktop")),

@@ -118,17 +118,15 @@ static unsigned keyboard_byte(unsigned scan)
             control &= ~1u;
         else
             control |= 1;
-    } else if (scan == 0x3c) {
-        return DDOS_KEY_F2;
-    } else if (scan == 0x3d) {
-        return DDOS_KEY_F3;
-    } else if (scan == 0x3e) {
-        return DDOS_KEY_F4;
+    } else if (scan >= 0x3b && scan <= 0x44) {
+        return DDOS_KEY_F1 + scan - 0x3b;
     } else if (scan < sizeof(normal)) {
         if (meta)
             return normal[scan] == 'r' ? DDOS_KEY_F3 : 0;
         if (control) {
             switch (normal[scan]) {
+            case 'c': return 3;
+            case 'd': return 4;
             case 'n': return DDOS_KEY_CTRL_N;
             case 'o': return DDOS_KEY_CTRL_O;
             case 's': return DDOS_KEY_CTRL_S;

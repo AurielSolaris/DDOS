@@ -1,16 +1,12 @@
 #include "dos.h"
 
 #include "bytes.h"
-#include "console.h"
 #include "ext2.h"
 #include "vfs.h"
-#include "platform.h"
 
 enum { PROGRAM_LIMIT = 0xff00 - 0x100, LOAD_OFFSET = 0x100, LOAD_SEGMENT = 0x3010 };
 
-static uint8_t psp[256];
-
-static void load_psp(const char *arguments)
+static void load_psp(uint8_t *psp, const char *arguments)
 {
     psp[0] = 0xcd;
     psp[1] = 0x20;
@@ -22,7 +18,6 @@ static void load_psp(const char *arguments)
         psp[0x81 + length++] = *arguments++;
     psp[0x80] = length;
     psp[0x81 + length] = '\r';
-    copy_to_program(0, psp, sizeof(psp));
 }
 
 static bool program_path(const char *name, char path[134], bool *mz)
@@ -61,7 +56,8 @@ static bool program_path(const char *name, char path[134], bool *mz)
     return true;
 }
 
-static bool read_program(const struct ext2_inode *file, unsigned offset, unsigned length)
+static bool read_program(const struct ext2_inode *file, unsigned offset, unsigned length,
+                         uint8_t *target)
 {
     for (unsigned done = 0; done < length;) {
         const uint8_t *chunk;
@@ -70,13 +66,14 @@ static bool read_program(const struct ext2_inode *file, unsigned offset, unsigne
             return false;
         if (size > length - done)
             size = length - done;
-        copy_to_program(LOAD_OFFSET + done, chunk, size);
+        for (unsigned i = 0; i < size; ++i)
+            target[done + i] = chunk[i];
         done += size;
     }
     return true;
 }
 
-static bool mz_load(const struct ext2_inode *file, uint32_t *entry, uint32_t *stack)
+static bool mz_load(const struct ext2_inode *file, uint8_t *memory, struct dos_start *start)
 {
     const uint8_t *header;
     unsigned size;
@@ -97,15 +94,9 @@ static bool mz_load(const struct ext2_inode *file, uint32_t *entry, uint32_t *st
     unsigned bytes = end - header_size;
     unsigned required = ((bytes + 15) & ~15u) + minimum;
     if (required > PROGRAM_LIMIT || cs * 16u + ip >= bytes || sp < 6 ||
-        ss * 16u + sp > PROGRAM_LIMIT || !read_program(file, header_size, bytes))
+        ss * 16u + sp > PROGRAM_LIMIT || !read_program(file, header_size, bytes, memory + LOAD_OFFSET))
         return false;
 
-    const uint8_t zero[32] = {0};
-    for (unsigned off = bytes; off < required;) {
-        unsigned len = required - off < sizeof(zero) ? required - off : sizeof(zero);
-        copy_to_program(LOAD_OFFSET + off, zero, len);
-        off += len;
-    }
     for (unsigned i = 0; i < relocations; ++i) {
         uint8_t rel[4];
         for (unsigned done = 0; done < sizeof(rel);) {
@@ -118,44 +109,30 @@ static bool mz_load(const struct ext2_inode *file, uint32_t *entry, uint32_t *st
         unsigned offset = read16(rel) + read16(rel + 2) * 16u;
         if (offset + 2 > bytes)
             return false;
-        uint8_t word[2];
-        copy_from_program(word, LOAD_OFFSET + offset, sizeof(word));
+        uint8_t *word = memory + LOAD_OFFSET + offset;
         write16(word, read16(word) + LOAD_SEGMENT);
-        copy_to_program(LOAD_OFFSET + offset, word, sizeof(word));
     }
-    *entry = ((LOAD_SEGMENT + cs) << 16) | ip;
-    *stack = ((LOAD_SEGMENT + ss) << 16) | sp;
+    *start = (struct dos_start){ip, LOAD_SEGMENT + cs, sp, LOAD_SEGMENT + ss};
     return true;
 }
 
-bool dos_run(const char *name, const char *arguments, uint32_t directory)
+bool dos_load(const char *name, const char *arguments, uint8_t *memory, struct dos_start *start)
 {
     char path[134];
     struct ext2_inode file;
     bool mz = false;
+    if ((name[0] == 'B' || name[0] == 'b') && name[1] == ':')
+        name += 2;
     if (!vfs_select(VFS_B) || !program_path(name, path, &mz) ||
         ext2_lookup_dos(EXT2_ROOT, path, &file) != EXT2_OK || file.kind != EXT2_REGULAR)
         return false;
-    if (!platform_can_run()) {
-        print("DOS execution requires a BIOS boot\r\n");
-        return true;
-    }
-    uint32_t entry = 0x30000100, stack = 0x3000fffc;
-    if (mz ? !mz_load(&file, &entry, &stack) :
-             (!file.size || file.size > PROGRAM_LIMIT || !read_program(&file, 0, file.size))) {
-        print("Invalid or unreadable DOS executable\r\n");
-        return true;
-    }
-    if (!mz) {
-        const uint8_t zero[2] = {0};
-        copy_to_program(0xfffc, zero, sizeof(zero));
-    }
-    load_psp(arguments);
-    unsigned result = run_program(directory, entry, stack);
-    if (result) {
-        print("Program returned ");
-        number(result);
-        print("\r\n");
-    }
+    for (unsigned i = 0; i < DOS_MEMORY_SIZE; ++i)
+        memory[i] = 0;
+    *start = (struct dos_start){LOAD_OFFSET, 0x3000, 0xfffc, 0x3000};
+    if (mz ? !mz_load(&file, memory, start) :
+             (!file.size || file.size > PROGRAM_LIMIT ||
+              !read_program(&file, 0, file.size, memory + LOAD_OFFSET)))
+        return false;
+    load_psp(memory, arguments);
     return true;
 }

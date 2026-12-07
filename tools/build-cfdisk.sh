@@ -23,16 +23,6 @@ unpack() {
 
 unpack ncurses-6.5 https://invisible-mirror.net/archives/ncurses/ncurses-6.5.tar.gz \
     136d91bc269a9a5785e5f9e980bc76ab57428f604ce3e5a5a90cebc767971cc6
-unpack util-linux-2.41.2 https://www.kernel.org/pub/linux/utils/util-linux/v2.41/util-linux-2.41.2.tar.xz \
-    6062a1d89b571a61932e6fc0211f36060c4183568b81ee866cf363bce9f6583e
-
-source="$build/util-linux-2.41.2"
-if patch -d "$source" -p1 -R --dry-run --force -s < "$root/tools/cfdisk.patch" >/dev/null 2>&1; then
-    :
-else
-    patch -d "$source" -p1 --batch --forward < "$root/tools/cfdisk.patch"
-fi
-
 work="$build/cfdisk-$(uname -s)"
 mkdir -p "$work/ncurses" "$work/util-linux" "$work/terminfo"
 cat > "$work/cc" <<EOF_CC
@@ -53,9 +43,27 @@ TERMINFO="$work/terminfo" "$build/ncurses-6.5/configure" --host="$target" \
     --disable-db-install --without-gpm --without-dlsym --without-pkg-config \
     --with-fallbacks=ddos-cfdisk --with-terminfo-dirs="$work/terminfo" > configure.log
 make -C include -j "$jobs"
+# Recreate the compiled fallback after the terminal description changes.
+if [ "$root/tools/cfdisk.terminfo" -nt ncurses/fallback.c ]; then
+    rm -f ncurses/fallback.c
+fi
 TERMINFO="$work/terminfo" make -C ncurses -j "$jobs"
 make -C include install
 make -C ncurses install
+
+if [ "${1:-}" = --curses-only ]; then
+    exit 0
+fi
+
+unpack util-linux-2.41.2 https://www.kernel.org/pub/linux/utils/util-linux/v2.41/util-linux-2.41.2.tar.xz \
+    6062a1d89b571a61932e6fc0211f36060c4183568b81ee866cf363bce9f6583e
+
+source="$build/util-linux-2.41.2"
+if patch -d "$source" -p1 -R --dry-run --force -s < "$root/tools/cfdisk.patch" >/dev/null 2>&1; then
+    :
+else
+    patch -d "$source" -p1 --batch --forward < "$root/tools/cfdisk.patch"
+fi
 
 cd "$work/util-linux"
 export PKG_CONFIG_LIBDIR="$work/curses/lib/pkgconfig"

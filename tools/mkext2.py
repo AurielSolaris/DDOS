@@ -18,15 +18,15 @@ def mark(bitmap, start, end):
         bitmap[index // 8] |= 1 << (index % 8)
 
 
-def image():
-    disk = bytearray(BLOCK * BLOCKS)
-    free_blocks = BLOCKS - ROOT_BLOCK - 1
+def image(block_count=BLOCKS):
+    disk = bytearray(BLOCK * block_count)
+    free_blocks = block_count - ROOT_BLOCK - 1
     free_inodes = INODES - 10
     now = int(time())
 
     superblock = memoryview(disk)[BLOCK:2 * BLOCK]
     pack_into("<13I", superblock, 0,
-              INODES, BLOCKS, 0, free_blocks, free_inodes, 1, 0, 0,
+              INODES, block_count, 0, free_blocks, free_inodes, 1, 0, 0,
               BLOCK * 8, BLOCK * 8, INODES, 0, now)
     pack_into("<6H", superblock, 52, 0, 0xFFFF, 0xEF53, 1, 1, 0)
     pack_into("<7I", superblock, 64, now, 0, 0, 1, 0, 11, 128)
@@ -38,7 +38,7 @@ def image():
     blocks = memoryview(disk)[3 * BLOCK:4 * BLOCK]
     inodes = memoryview(disk)[4 * BLOCK:5 * BLOCK]
     mark(blocks, 0, ROOT_BLOCK)
-    mark(blocks, BLOCKS - 1, BLOCK * 8)
+    mark(blocks, block_count - 1, BLOCK * 8)
     mark(inodes, 0, 10)
     mark(inodes, INODES, BLOCK * 8)
 

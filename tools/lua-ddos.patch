@@ -1,0 +1,65 @@
+--- a/src/lua.c
++++ b/src/lua.c
+@@ -459,7 +459,47 @@
+ #if !defined(lua_readline)	/* { */
+ /* Otherwise, all previously listed functions should be defined. */
+ 
+-#if defined(LUA_USE_READLINE)	/* { */
++#if defined(LUA_USE_DDOS)
++static char *lua_readline (char *buffer, const char *prompt) {
++  size_t length = 0;
++  fputs(prompt, stdout);
++  fflush(stdout);
++  if (!lua_stdin_is_tty())
++    return fgets(buffer, LUA_MAXINPUT, stdin);
++
++  for (;;) {
++    int key = getchar();
++    if (key == EOF)
++      return NULL;
++    if (key == 4 && length == 0) {  /* Ctrl-D at an empty prompt */
++      putchar('\n');
++      return NULL;
++    }
++    if (key == '\n' || key == '\r' || key == 3) {
++      if (key == 3)  /* Ctrl-C discards the input line */
++        length = 0;
++      buffer[length] = '\0';
++      putchar('\n');
++      return buffer;
++    }
++    if (key == '\b' || key == 127) {
++      if (length) {
++        length--;
++        fputs("\b \b", stdout);
++      }
++    } else if (key >= ' ' && key <= '~' && length + 1 < LUA_MAXINPUT) {
++      buffer[length++] = (char)key;
++      putchar(key);
++    }
++    fflush(stdout);
++  }
++}
++
++#define lua_initreadline(L)   ((void)(L))
++#define lua_saveline(line)   ((void)(line))
++#define lua_freeline(line)   ((void)(line))
++
++#elif defined(LUA_USE_READLINE)	/* { */
+ /* Lua will be linked with '-lreadline' */
+ 
+ #include <readline/readline.h>
+--- a/src/luaconf.h
++++ b/src/luaconf.h
+@@ -245,6 +245,11 @@
+ #define LUA_LDIR	LUA_ROOT "share/lua/" LUA_VDIR "/"
+ #define LUA_CDIR	LUA_ROOT "lib/lua/" LUA_VDIR "/"
+ 
++#if defined(LUA_USE_DDOS) && !defined(LUA_PATH_DEFAULT)
++#define LUA_PATH_DEFAULT "./?.lua;./?/init.lua;B:/lib/lua/" LUA_VDIR "/?.lua;" \
++                         "B:/lib/lua/" LUA_VDIR "/?/init.lua"
++#endif
++
+ #if !defined(LUA_PATH_DEFAULT)
+ #define LUA_PATH_DEFAULT  \
+ 		LUA_LDIR "?.lua;"  LUA_LDIR "?/init.lua;" \

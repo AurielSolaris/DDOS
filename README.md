@@ -2,7 +2,7 @@
 
 DDOS (DOS Derived OS) is a C and NASM operating system based on the published
 MS-DOS 4.0 source. It has a 32-bit x86 kernel, BIOS and x64 UEFI boot paths, a
-DOS-compatible real-mode program loader, and a persistent ext2 data volume.
+DOS-compatible Ring 2 emulator, and a persistent ext2 data volume.
 
 ## Project website
 
@@ -194,11 +194,11 @@ when the GOP framebuffer fits the mapping described below. `/tmp` supports a sma
 Relative paths follow the program's current directory. Programs start
 in the shell's ext2 data directory when launched with `RUN`.
 
-Use repeatable `--file` options to add DOS programs or other files to
+Use repeatable `--file` options to add native ELF programs or other files to
 `B:/bin`.
 
 ```powershell
-python build.py --file path/to/HELLO.COM
+python build.py --file path/to/hello.elf
 ```
 
 ## Shell and filesystem
@@ -259,7 +259,7 @@ pending.
 
 | Boot path | Firmware entry and handoff |
 | --- | --- |
-| BIOS | A NASM boot sector loads the kernel from reserved FAT12 sectors, installs a GDT, and enables protected mode. The kernel uses 32-bit code and data segments. The BIOS bridge temporarily returns to real mode for firmware calls and DOS COM or MZ execution. |
+| BIOS | A NASM boot sector loads the kernel from reserved FAT12 sectors, installs a GDT, and enables protected mode. The kernel uses 32-bit code and data segments. The BIOS bridge temporarily returns to real mode for firmware calls. DOS COM and MZ programs run in the protected-mode emulator. |
 | UEFI | `BOOTX64.EFI` is a 64-bit UEFI application. It queries GOP, prefers the smallest supported mode at or above 1280x720, and passes the selected linear framebuffer to the kernel. After `ExitBootServices`, the assembly entry switches to 32-bit compatibility code, disables paging, clears long mode and PAE, then enters the 32-bit protected-mode kernel. |
 
 The kernel starts with paging and PAE inactive on both paths. The privilege
@@ -270,31 +270,43 @@ Secure Boot for this unsigned image.
 
 ## x86 privilege domains
 
-Run `RINGS` under BIOS or UEFI to exercise the 32-bit privilege setup.
-
-| Ring | What runs |
+| Layer | What runs |
 | --- | --- |
-| 0 | Kernel, shell, and the transition handlers |
-| 1 | Built-in I/O probe with TSS permission for diagnostic port `0x80` |
-| 2 | Built-in user probe with no I/O-port permissions |
+| 0 | Kernel, built-in drivers, console, and transition handlers from the OS build |
+| 1 | Disk tools and DOS VM sessions granted one disk by the local console's `DOAS` command |
+| 2 | Ordinary native programs, including DOS VM sessions and the doas client before authorization |
 
-Rings 1 and 2 each use a private CR3 page directory and bounded, non-flat
-code and data/stack segments. Both run with `IOPL=0`. The TSS bitmap grants
-port access for Ring 1 while `CLI` stays privileged. Neither directory maps
-the ordinary kernel. The shared transition area contains a read-only
-page with the entry code and GDT/IDT/TSS metadata, plus a dedicated
-interrupt stack page. `CR0.WP` protects the shared read-only pages even
-though x86 paging treats Rings 1 and 2 as supervisor. The test uses 4 KiB
-non-PAE pages and requires a 486 or newer CPU.
+Ring 1 and Ring 2 programs run with bounded segments, with the ordinary
+kernel unmapped and `IOPL=0`. The kernel switches the native mappings to
+the scheduled process. The transition code and descriptor metadata are
+read-only under `CR0.WP`. `INT 80h` uses a DPL-2 interrupt gate and
+returns through the kernel's dedicated entry stack. `RINGS` runs
+built-in diagnostics on BIOS and UEFI. Its Ring 1 diagnostic briefly
+receives port `0x80` access. Native doas jobs receive no port permissions.
 
-`INT 80h` uses a DPL-2 interrupt gate and the TSS `SS0:ESP0` stack.
-Its diagnostic ABI returns the caller's ring in `EAX` when `EAX=0`.
-With `EAX=1`, it exits the probe with the value in `EBX`. Other calls
-return `-ENOSYS`. A fault returns control to the Ring 0 test harness.
+Layer 0 has no external driver loader or signature enrollment mechanism.
+Its drivers are linked into the kernel by the host build. COM/EXE instructions
+are interpreted in an isolated native process. The firmware bridge serves
+kernel firmware calls only.
 
-These domains run built-in probes, and Ring 2 also runs the native C program. The existing device drivers
-still run in Ring 0, and the BIOS DOS loader uses its separate real-mode
-path. Driver IPC is pending.
+### doas
+
+The DDOS-native doas client is installed in `B:/bin`. At the DDOS console:
+
+```text
+DOAS CFDISK \\.\PhysicalDrive2
+DOAS AUTO-PART /dev/sdc
+DOAS DOS disktool.exe /dev/sdc
+```
+
+The local console is the authorization point. DDOS currently has no account
+or password database. Commands started from BusyBox, Lua, or another
+ordinary native process have no console authorization token. The kernel
+consumes the token on one request and loads a trusted disk tool or DOS VM
+from the read-only system disk. The resulting Ring 1 task can
+write only the selected unmounted physical disk and cannot fork or exec.
+The system disk and mounted volumes are protected. Ring 2 can inspect
+physical disks and run cfdisk on regular disk-image files it can write.
 
 ## Native C runtime
 
@@ -317,7 +329,7 @@ memory mapping, TLS setup, and basic memory and string routines.
 | Files and descriptors | `open`, `openat`, `read`, `readv`, `write`, `writev`, `close`, `dup`, `dup2`, `_llseek`, `stat64` family, `chdir`, `mkdir(at)`, `getdents64`, `unlink(at)`, `rmdir`, `rename(at/at2)`, advisory `flock`, and file flush through `fsync` and `fdatasync`. Path syscalls with a directory descriptor accept `AT_FDCWD`. Open entries and active working directories return `EBUSY` on deletion. Renames preserve existing destination files and return `EXDEV` across volumes. |
 | IPC and timing | `pipe`, `pipe2`, `poll`, `_newselect`, relative `nanosleep`, and monotonic or RTC-backed `clock_gettime`. `fcntl` supports descriptor duplication, nonblocking I/O, append, and close-on-exec. |
 
-The scheduler runs up to 24 Ring 2 processes. A PIT interrupt preempts
+The scheduler runs up to 24 native processes. A PIT interrupt preempts
 user code about every 10 ms. Each task has private memory, register and
 FPU state, and TLS. Forked descriptors share offsets and status flags.
 System calls remain non-preemptible in Ring 0. Blocking pipe and console
@@ -354,6 +366,64 @@ interfaces, similar to the split in Wine.
 [Wine named pipes](https://github.com/wine-mirror/wine/blob/master/server/named_pipe.c) and
 [Wine sockets](https://github.com/wine-mirror/wine/blob/master/server/sock.c).
 
+### htop
+
+`tools/setup-references.sh` pins [htop 3.5.3](https://github.com/htop-dev/htop/tree/3.5.3)
+in `.ref/htop`. Build it after the DDOS musl sysroot. The build needs the
+host Autotools and reuses the static DDOS ncurses build.
+
+```sh
+sh tools/setup-references.sh
+sh tools/build-musl.sh
+sh tools/build-htop.sh
+python build.py
+```
+
+Run `HTOP` at the DDOS prompt or `htop` in the BusyBox shell. The monitor
+reports tasks in its current native session. To watch other programs
+started by the same shell, launch htop from that shell.
+
+The port follows the FreeBSD process-table backend's snapshot model.
+[DDOS native libc](/user/process_status.c) reads the kernel's native task
+snapshot, and the [user-space BSD adapter](/user/compat/bsd_process.c)
+provides process records to htop. The terminal UI links statically with
+the DDOS musl build and ncurses. The process list shows PID, execution
+layer, state, CPU time and usage, and mapped memory. The memory bar
+reports the reserved native task arena. CPU usage measures scheduled
+native execution on the guest CPU. Swap, load averages, and process
+priority controls are unavailable.
+
+### Lua
+
+Build the static i686 musl interpreter and bytecode compiler after setting
+up the DDOS musl sysroot. The build script verifies the pinned Lua 5.5.1
+release archive. [Lua source releases](https://www.lua.org/ftp/)
+
+```sh
+sh tools/build-musl.sh
+sh tools/build-lua.sh
+python build.py
+```
+
+The image builder installs `B:/bin/lua` and `B:/bin/luac` when the build
+outputs are present. Use `--lua FILE` or `--luac FILE` to supply a static
+i386 build. At the DDOS prompt:
+
+```text
+LUA
+LUA -e "print(6 * 7)"
+LUA D:/hello.lua "script argument"
+LUAC -o D:/hello.luac D:/hello.lua
+LUA D:/hello.luac
+```
+
+Use `Ctrl-D` at an empty prompt or enter `os.exit()` to return to DDOS.
+Relative script and output paths use the selected ext2 drive and directory.
+`require` searches that directory and `B:/lib/lua/5.5` for Lua source
+modules. The static build supports Lua modules and compatible bytecode.
+Native shared-library modules and POSIX shell subprocess APIs are
+unavailable in the DDOS runtime.
+
 ### cfdisk
 
 `sh tools/build-cfdisk.sh` builds util-linux cfdisk and ncurses against the
@@ -367,7 +437,7 @@ Run cfdisk from the DDOS prompt on BIOS or UEFI. Supply a disk explicitly.
 
 ```text
 CFDISK -r \\.\PhysicalDrive0
-CFDISK \\.\PhysicalDrive2
+DOAS CFDISK \\.\PhysicalDrive2
 CFDISK D:/disk.img
 ```
 
@@ -386,8 +456,8 @@ in the sectors reserved for GPT metadata. It creates the partition table
 without formatting the partition.
 
 ```text
-auto-part /dev/sdc
-auto-part \\.\PhysicalDrive2
+DOAS AUTO-PART /dev/sdc
+DOAS AUTO-PART \\.\PhysicalDrive2
 ```
 
 The compatibility names `/dev/sda`, `/dev/sdb`, and `/dev/sdc` map to
@@ -397,7 +467,7 @@ The compatibility names `/dev/sda`, `/dev/sdb`, and `/dev/sdc` map to
 
 Run `sh tools/setup-references.sh` to populate missing upstream Git
 checkouts under the ignored `.ref/` directory. The script pins musl,
-BusyBox, runit, Microwindows, FreeType, and the MS-DOS reference to known
+BusyBox, runit, Microwindows, FreeType, htop, and the MS-DOS reference to known
 revisions and preserves existing checkouts. Use a POSIX build shell, GNU
 Make, a host C compiler, and LLVM on PATH. On Arch x86-64 the musl build can
 seed its i686 sysroot from the installed Linux UAPI headers and GCC's
@@ -440,15 +510,32 @@ General `runsvdir` service supervision still needs writable service state,
 FIFO and file-lock support. Full terminal job control and runit's guest
 shutdown path are also pending.
 
-## DOS syscall interface
+## DOS programs
 
-The syscall ABI belongs to DOS programs on the BIOS path. The loader sets up
-a minimal PSP and DOS command tail. It starts COM programs at offset `0100h`
-and uses the MZ header's relocated `CS:IP` and `SS:SP` for EXE programs.
-MZ load images and their minimum allocation must fit in the existing
-64 KiB DOS program arena. This path uses the real-mode bridge. Virtual
-8086 execution is pending. DOS functions use `INT 21h` with the function number in
-`AH`. `INT 20h` is also available.
+Build the DOS emulator against the i686 musl sysroot, then include any
+COM or MZ EXE files you want to run. The emulator uses
+[libx86emu 3.7](https://github.com/wfeldt/libx86emu/tree/3.7).
+
+```sh
+sh tools/build-musl.sh
+sh tools/build-dosvm.sh
+python build.py --file path/to/HELLO.COM
+```
+
+At the DDOS prompt, run `HELLO.COM` directly or type
+`DOS HELLO.COM arguments`. The emulator is available on BIOS and UEFI. It
+runs in Ring 2 by default and interprets the DOS program in a private 64 KiB
+memory region. The loader provides a PSP and command tail and applies MZ
+relocations. DOS console and file calls use DDOS services. BIOS teletype
+output and blocking keyboard input are also translated.
+
+For a disk utility that uses BIOS disk services, use
+`DOAS DOS disktool.exe /dev/sdc` from the local console. This grants one
+unmounted disk, exposed as BIOS drive `80h`. The emulator starts in Ring 2
+and enters Ring 1 only when it issues a valid transfer to that disk.
+The disk gateway translates CHS and extended LBA reads and writes. Direct
+I/O-port instructions are blocked in both modes. A Ring 2 DOS program's
+BIOS disk calls return an error.
 
 | Vector and function | Input | Behavior |
 | --- | --- | --- |
@@ -460,7 +547,7 @@ MZ load images and their minimum allocation must fit in the existing
 
 ### ext2 file calls
 
-On the BIOS path, a DOS program can use DOS file handles to access ext2.
+DOS file handles access the ext2 data volume.
 Use `D:/documents/report.txt` for an absolute path or `report.txt` for a
 path relative to the program's current ext2 directory. A DOS program starts
 with the shell's ext2 directory. Its DOS change-directory calls affect the
@@ -491,8 +578,8 @@ carry set and `AX=0001h`. Native protected-mode applications use the separate IN
 ## VFS and device access
 
 The drive table routes kernel and native paths to FAT12, ext2, and RAM-backed
-nodes. The DOS file handle table exposes the ext2 data volume to BIOS-booted
-DOS programs. DOS console output is available through INT 21h.
+nodes. The DOS file handle table exposes the ext2 data volume to emulated programs
+through the INT 21h adapter.
 
 The BIOS console uses firmware video and keyboard interrupts through the
 real-mode bridge. The UEFI console writes pixels directly to the GOP
@@ -571,6 +658,7 @@ filename so the destination is available.
 | Block layer and USB 2.0 storage | DDOS sector interface and DOS-style drive routing. The EHCI controller and USB mass-storage implementation were written for DDOS with FreeBSD's [EHCI driver](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/usb/controller/ehci.c) and [umass driver](https://cgit.freebsd.org/src/tree/sys/dev/usb/storage/umass.c) as references. The interfaces follow Intel's [EHCI specification](https://www.intel.com/content/www/us/en/products/docs/io/universal-serial-bus/ehci-specification.html) and USB-IF's [Bulk-Only Transport specification](https://www.usb.org/document-library/mass-storage-bulk-only-10). |
 | PS/2, framebuffer, and guest power | DDOS drivers and QEMU integration. The PS/2 packet handling was informed by [Linux psmouse](https://github.com/torvalds/linux/blob/master/drivers/input/mouse/psmouse-base.c) and [FreeBSD psm](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/atkbdc/psm.c). The QEMU launcher uses [firmware configuration](https://www.qemu.org/docs/master/specs/fw_cfg.html), and guest shutdown uses [QEMU's PIIX4 ACPI controller](https://github.com/qemu/qemu/blob/master/hw/acpi/piix4.c). |
 | Native ABI, pipes, and local sockets | DDOS runtime with a subset of the Linux i386 syscall ABI for musl. The named-pipe namespace follows Windows naming and the interface split was informed by [Wine](https://github.com/wine-mirror/wine/blob/master/server/named_pipe.c). DDOS implements its own queues and local socket adapter. |
+| doas | DDOS-native console client and kernel disk authorization. The command name follows [OpenBSD doas](https://man.openbsd.org/doas.1). |
 | C libraries | The small freestanding library in `user/` is DDOS code. The optional static libc is [upstream musl](https://git.musl-libc.org/git/musl/) with a local i386 TLS selector adjustment for Ring 2. |
 | BusyBox and runit | Upstream [BusyBox](https://busybox.net/) supplies Hush and its configured applets. Upstream [runit](https://github.com/g-pape/runit) is cross-built by DDOS. The applet configuration, stage scripts, shell service, and image integration are local. |
 | Frame presentation | DDOS shadow-buffer and changed-rectangle copy for GOP, guided by [Linux DRM damage handling](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_plane.c) and [FreeBSD's EFI framebuffer console](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/vt/hw/efifb/efifb.c). |

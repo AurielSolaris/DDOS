@@ -58,6 +58,7 @@ KERNEL_COMPONENTS = {
     "console": "src/kernel/console.c",
     "domains": "src/arch/x86/domains.c",
     "dos": "src/kernel/dos.c",
+    "dos-files": "src/kernel/dos_files.c",
     "native": "src/kernel/native.c",
     "native-elf": "src/kernel/native_elf.c",
     "native-clock": "src/kernel/native_clock.c",
@@ -99,11 +100,16 @@ def build_uefi(objects):
 
 def build_native_app(source):
     run("nasm", "-f", "elf32", "user/crt.asm", "-o", "build/user-crt.o")
-    for name, path in (("libc", "user/libc.c"), ("app", source)):
+    for name, path in (("libc", "user/libc.c"), ("process-status", "user/process_status.c"), ("app", source)):
         run("clang", *KERNEL_FLAGS, "-Iuser/include", "-ffunction-sections",
             "-fdata-sections", "-c", path, "-o", f"build/user-{name}.o")
     run("ld.lld", "-m", "elf_i386", "--gc-sections", "--strip-all", "-T", "user/link.ld",
-        "build/user-crt.o", "build/user-libc.o", "build/user-app.o", "-o", "build/DDOSAPP.ELF")
+        "build/user-crt.o", "build/user-libc.o", "build/user-process-status.o",
+        "build/user-app.o", "-o", "build/DDOSAPP.ELF")
+    run("clang", *KERNEL_FLAGS, "-Iuser/include", "-ffunction-sections",
+        "-fdata-sections", "-c", "user/doas.c", "-o", "build/user-doas.o")
+    run("ld.lld", "-m", "elf_i386", "-T", "user/link.ld", "--gc-sections", "--strip-all",
+        "build/user-crt.o", "build/user-libc.o", "build/user-doas.o", "-o", "build/doas")
     return BUILD / "DDOSAPP.ELF"
 
 
@@ -133,6 +139,8 @@ def main():
                         help="install an i386 static BusyBox as B:/bin/busybox and B:/bin/sh")
     parser.add_argument("--cfdisk", type=Path, help="install a static i386 cfdisk as B:/bin/cfdisk")
     parser.add_argument("--auto-part", type=Path, help="install a static i386 auto-part as B:/bin/auto-part")
+    parser.add_argument("--lua", type=Path, help="install a static i386 Lua interpreter as B:/bin/lua")
+    parser.add_argument("--luac", type=Path, help="install a static i386 Lua compiler as B:/bin/luac")
     parser.add_argument("--runit", type=Path, help="directory containing static runit tools")
     parser.add_argument("--microwindows", type=Path, help="directory containing static Nano-X desktop programs")
     parser.add_argument("--wallpaper", type=Path,
@@ -157,6 +165,10 @@ def main():
         args.cfdisk = BUILD / "cfdisk"
     if args.auto_part is None and (BUILD / "auto-part").is_file():
         args.auto_part = BUILD / "auto-part"
+    if args.lua is None and (BUILD / "lua").is_file():
+        args.lua = BUILD / "lua"
+    if args.luac is None and (BUILD / "luac").is_file():
+        args.luac = BUILD / "luac"
     if args.runit is None and all((BUILD / "runit" / name).is_file()
                                   for name in ("runit", "runit-init", "runsvdir", "runsv", "sv")):
         args.runit = BUILD / "runit"
@@ -196,15 +208,17 @@ def main():
     run("nasm", "-f", "bin", "src/boot/bios/sector.asm", "-o", "build/boot.bin")
     run("nasm", "-f", "elf32", "src/boot/bios/platform.asm", "-o", "build/platform.o")
     objects = build_kernel_components()
-    run("clang", *KERNEL_FLAGS, "-Oz", "-c", "src/kernel/dos_files.c", "-o", "build/dos-files.o")
     run("ld.lld", "-m", "elf_i386", "-T", "src/arch/x86/kernel.ld",
-        "build/platform.o", "build/dos-files.o", *objects, "-o", "build/kernel.elf")
+        "build/platform.o", *objects, "-o", "build/kernel.elf")
     run("llvm-objcopy", "-O", "binary", "build/kernel.elf", "build/kernel.bin")
     try:
         image = make_boot_image((BUILD / "boot.bin").read_bytes(),
                                 (BUILD / "kernel.bin").read_bytes())
         build_system(args.system_image, native_app, args.file, args.busybox, args.runit,
-                     args.microwindows, wallpaper, cfdisk=args.cfdisk, auto_part=args.auto_part)
+                     args.microwindows, wallpaper, cfdisk=args.cfdisk, auto_part=args.auto_part, doas=BUILD / "doas",
+                     lua=args.lua, luac=args.luac,
+                     dosvm=BUILD / "dosvm" if (BUILD / "dosvm").is_file() else None,
+                     htop=BUILD / "htop" if (BUILD / "htop").is_file() else None)
     except PermissionError as error:
         if WINDOWS and getattr(error, "winerror", None) in (5, 32):
             parser.error(f"Windows could not replace {args.system_image}. "

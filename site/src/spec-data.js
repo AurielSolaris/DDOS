@@ -7,7 +7,7 @@ export const components = [
             'The kernel mounts the volumes and opens the DDOS shell unless the launcher selected runit or the calculator.',
         ],
         fields: [['BIOS image', 'build/ddos.img'], ['UEFI entry', 'EFI/BOOT/BOOTX64.EFI'], ['CPU at kernel entry', '32-bit protected mode with paging initially off']],
-        limits: 'The UEFI image is unsigned and requires x64 firmware. The BIOS real-mode bridge is required for DOS program execution.',
+        limits: 'The UEFI image is unsigned and requires x64 firmware. The BIOS real-mode bridge serves kernel firmware calls only.',
         sources: ['src/boot/bios/sector.asm', 'src/boot/uefi/loader.c', 'src/boot/uefi/entry.asm', 'src/kernel/shell.c'],
     },
     {
@@ -17,7 +17,7 @@ export const components = [
             'The boot path reserves low memory for task images, executable staging, paging structures, and runtime metadata.',
             'Native execution switches to a private, non-PAE page directory. An interrupt or syscall returns control to Ring 0 through the shared entry area.',
         ],
-        fields: [['Default and maximum', '4 GiB configured by default, with an 8 GiB preset'], ['Native capacity', 'Up to 24 tasks. Static images have 1 MiB windows, with 2 MiB for the desktop server.'], ['Privilege probes', 'RINGS checks Ring 1 I/O permissions and Ring 2 isolation.']],
+        fields: [['Default and maximum', '4 GiB configured by default, with an 8 GiB preset'], ['Native capacity', 'Up to 24 tasks. Static images have 1.5 MiB windows, with 2 MiB for the desktop server.'], ['Privilege probes', 'RINGS checks Ring 1 I/O permissions and Ring 2 isolation.']],
         limits: 'The configured RAM is the VM allocation. Native tasks use a reserved low-memory arena, and the kernel does not allocate across the full 4 or 8 GiB.',
         sources: ['boot.py', 'src/arch/x86/domains.c', 'src/arch/x86/domain_entry.asm', 'src/include/x86_domains.h'],
     },
@@ -25,7 +25,7 @@ export const components = [
         id: 'native-abi', title: 'Native processes and ABI', summary: 'Static ELF loading, preemptive scheduling, and Linux i386 syscall conventions.',
         flow: [
             'The loader maps the ELF32 program segments, zeroes BSS, and supplies arguments, environment, and the auxiliary vector.',
-            'Ring 2 calls INT 80h. The kernel validates user addresses before operating on memory, files, or process state.',
+            'Native Ring 1 and Ring 2 tasks call INT 80h. The kernel validates user addresses before operating on memory, files, or process state.',
             'PIT ticks rotate runnable tasks. Blocking console and pipe I/O yield until work is available.',
         ],
         fields: [['Call and result', 'EAX holds the syscall number and then the return value or negative errno.'], ['Arguments', 'EBX, ECX, EDX, ESI, EDI, EBP'], ['Process interfaces', 'fork, execve, wait4, exit, signals, brk, mmap2, and TLS']],
@@ -33,15 +33,15 @@ export const components = [
         sources: ['src/kernel/native.c', 'src/kernel/native_elf.c', 'src/kernel/native_clock.c', 'user/include/ddos.h'],
     },
     {
-        id: 'dos-abi', title: 'DOS compatibility', summary: 'The BIOS bridge loads DOS programs and handles selected INT 21h functions.',
+        id: 'dos-abi', title: 'DOS compatibility', summary: 'COM and MZ EXE programs use the Ring 2 DOS emulator on BIOS and UEFI.',
         flow: [
             'The shell looks for COM and MZ executables on the system volume and prepares a PSP with the DOS command tail.',
             'A COM program starts at offset 0100h. The MZ loader applies relocations and initializes the entry point and stack from the header.',
-            'The BIOS bridge runs the program in real mode. Supported INT 21h calls route file operations to ext2.',
+            'The emulator interprets guest instructions. Supported INT 21h calls route file operations to DDOS ext2.',
         ],
         fields: [['Exit', 'INT 20h or INT 21h with AH=4Ch'], ['Console text', 'INT 21h AH=02h writes a character. AH=09h writes a dollar-terminated string.'], ['File results', 'Carry clear means success. Carry set places a DOS error code in AX.']],
-        limits: 'Execution is BIOS-only. The MZ load image and minimum allocation must fit the 64 KiB DOS arena.',
-        sources: ['src/kernel/dos.c', 'src/kernel/dos_files.c', 'src/boot/bios/platform.asm', 'README.md#dos-syscall-interface'],
+        limits: 'The DOS arena is 64 KiB. Direct hardware I/O is blocked. A DOAS grant can authorize BIOS disk transfers to one unmounted disk.',
+        sources: ['src/kernel/dos.c', 'src/kernel/dos_files.c', 'user/dosvm.c', 'README.md#dos-programs'],
     },
     {
         id: 'storage', title: 'Storage and filesystems', summary: 'Drive routing, a 32 GiB persistent ext2 disk, and optional USB storage.',
@@ -53,6 +53,28 @@ export const components = [
         fields: [['A: and B:', 'FAT12 boot media and a read-only ext2 system volume'], ['C:', 'Reserved for swap'], ['D:', 'Persistent ext2 data, in a 32 GiB QCOW2 image by default'], ['E:', 'Optional USB 2.0 ext2 disk detected at boot'], ['Write limit', '64 MiB logical file size on writable DDOS ext2 volumes']],
         limits: 'Compatible external ext2 layouts mount read-only. USB supports a directly connected EHCI mass-storage device with 512-byte sectors. Partitions, hubs, and hotplug are pending.',
         sources: ['src/fs/vfs.c', 'src/fs/ext2/write.c', 'src/drivers/ata.c', 'src/drivers/usb-storage.c', 'tools/disk_image.py'],
+    },
+    {
+        id: 'doas', title: 'Disk administration and doas', summary: 'Local console authorization grants one tool access to one unmounted disk.',
+        flow: [
+            'Ring 0 runs the kernel and built-in drivers. Ordinary applications run in Ring 2.',
+            'DOAS can launch cfdisk and auto-part in Ring 1 with a grant for the selected disk. A DOS VM enters Ring 1 on its first valid authorized disk transfer.',
+            'The system disk and mounted volumes are protected. DDOS accepts Windows-style physical disk names and /dev/sd aliases.',
+        ],
+        fields: [['Edit a USB disk', 'DOAS CFDISK /dev/sdc'], ['Partition an empty disk', 'DOAS AUTO-PART /dev/sdc'], ['DOS disk tools', 'DOAS DOS DISKTOOL.EXE /dev/sdc']],
+        limits: 'Authorization begins at the local DDOS console. DDOS mounts whole-disk ext2 volumes.',
+        sources: ['user/doas.c', 'src/kernel/native.c', 'README.md#doas'],
+    },
+    {
+        id: 'console-tools', title: 'Native console tools', summary: 'Lua for scripting and htop for native process monitoring.',
+        flow: [
+            'Lua and luac run as static musl executables for source scripts and bytecode.',
+            'htop reads the DDOS task snapshot through native libc and a BSD-style compatibility layer based on the FreeBSD snapshot model.',
+            'The monitor updates CPU usage, native memory, process state, and execution layer for tasks in the current session.',
+        ],
+        fields: [['Lua prompt', 'LUA'], ['Compile Lua bytecode', 'LUAC -o D:/demo.luac D:/demo.lua'], ['Process monitor', 'HTOP or htop at the BusyBox prompt']],
+        limits: 'htop reports the reserved native task arena. Swap, load averages, and priority controls are unavailable.',
+        sources: ['tools/build-lua.sh', 'tools/build-htop.sh', 'user/process_status.c', 'user/compat/bsd_process.c', 'README.md#htop'],
     },
     {
         id: 'devices-ipc', title: 'Devices and IPC', summary: 'Native file descriptors connect programs to input, display, pipes, and local sockets.',

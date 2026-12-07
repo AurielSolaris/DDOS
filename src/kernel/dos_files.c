@@ -1,6 +1,6 @@
 #include "console.h"
 #include "ext2.h"
-#include "platform.h"
+#include "dos.h"
 #include "vfs.h"
 
 enum {
@@ -9,17 +9,8 @@ enum {
     DOS_TOO_MANY_FILES = 4, DOS_ACCESS_DENIED = 5, DOS_BAD_HANDLE = 6,
     DOS_BAD_DRIVE = 15, DOS_SEEK_ERROR = 25, DOS_IO_ERROR = 31,
     DOS_FILE_EXISTS = 80, DOS_DISK_FULL = 112,
-    PROGRAM_BASE = 0x30000, PROGRAM_SIZE = 0x10000,
     DOS_PATH_SIZE = 256, WRITE_BLOCK = 1024, CARRY = 1,
 };
-
-/* Word layout produced by the real-mode interrupt gate in platform.asm. */
-struct dos_frame {
-    uint16_t di, si, bp, saved_sp, bx, dx, cx, ax;
-    uint16_t es, ds, fs, gs, ip, cs, flags;
-};
-
-_Static_assert(sizeof(struct dos_frame) == 30, "DOS interrupt frame layout");
 
 struct open_file {
     uint32_t inode, position;
@@ -29,6 +20,15 @@ struct open_file {
 static uint8_t handles[HANDLE_COUNT], transfer[WRITE_BLOCK];
 static struct open_file files[HANDLE_COUNT];
 static uint32_t current_directory;
+static uint8_t *program_memory;
+
+static void copy_dos(void *target, const void *source, unsigned count)
+{
+    uint8_t *to = target;
+    const uint8_t *from = source;
+    while (count--)
+        *to++ = *from++;
+}
 
 void dos_files_begin(uint32_t directory)
 {
@@ -55,10 +55,10 @@ static unsigned dos_error(enum ext2_result result, unsigned missing)
 static bool user_span(uint16_t segment, uint16_t offset, unsigned count, unsigned *address)
 {
     uint32_t physical = (uint32_t)segment * 16 + offset;
-    if (physical < PROGRAM_BASE || physical >= PROGRAM_BASE + PROGRAM_SIZE ||
-        count > PROGRAM_SIZE - offset || count > PROGRAM_BASE + PROGRAM_SIZE - physical)
+    if (physical < DOS_MEMORY_BASE || physical >= DOS_MEMORY_BASE + DOS_MEMORY_SIZE ||
+        count > DOS_MEMORY_SIZE - offset || count > DOS_MEMORY_BASE + DOS_MEMORY_SIZE - physical)
         return false;
-    *address = physical - PROGRAM_BASE;
+    *address = physical - DOS_MEMORY_BASE;
     return true;
 }
 
@@ -66,14 +66,14 @@ static unsigned user_path(const struct dos_frame *frame, char name[DOS_PATH_SIZE
                           const char **path)
 {
     unsigned end = DOS_PATH_SIZE;
-    if (end > PROGRAM_SIZE - frame->dx)
-        end = PROGRAM_SIZE - frame->dx;
+    if (end > DOS_MEMORY_SIZE - frame->dx)
+        end = DOS_MEMORY_SIZE - frame->dx;
     unsigned address;
     if (!user_span(frame->ds, frame->dx, 1, &address))
         return DOS_ACCESS_DENIED;
-    if (end > PROGRAM_SIZE - address)
-        end = PROGRAM_SIZE - address;
-    copy_from_program(name, address, end);
+    if (end > DOS_MEMORY_SIZE - address)
+        end = DOS_MEMORY_SIZE - address;
+    copy_dos(name, program_memory + address, end);
     unsigned i = 0;
     while (i < end && name[i])
         ++i;
@@ -219,7 +219,7 @@ static unsigned read_file(struct dos_frame *frame)
             break;
         if (size > frame->cx - done)
             size = frame->cx - done;
-        copy_to_program(address + done, data, size);
+        copy_dos(program_memory + address + done, data, size);
         file->position += size;
         done += size;
     }
@@ -245,7 +245,7 @@ static unsigned write_file(struct dos_frame *frame)
             unsigned size = frame->cx - done;
             if (size > sizeof(transfer))
                 size = sizeof(transfer);
-            copy_from_program(transfer, address + done, size);
+            copy_dos(transfer, program_memory + address + done, size);
             print_bytes(transfer, size);
             done += size;
         }
@@ -269,7 +269,7 @@ static unsigned write_file(struct dos_frame *frame)
         unsigned size = WRITE_BLOCK - file->position % WRITE_BLOCK;
         if (size > frame->cx - done)
             size = frame->cx - done;
-        copy_from_program(transfer, address + done, size);
+        copy_dos(transfer, program_memory + address + done, size);
         enum ext2_result result = ext2_write_chunk(&inode, file->position, transfer, size);
         if (result != EXT2_OK) {
             if (done || result == EXT2_FULL)
@@ -369,8 +369,10 @@ static unsigned path_call(struct dos_frame *frame, unsigned function)
     return 0;
 }
 
-void dos_file_interrupt(struct dos_frame *frame)
+void dos_file_interrupt(struct dos_frame *frame, uint8_t *memory)
 {
+    program_memory = memory;
+    vfs_select(VFS_D);
     unsigned function = frame->ax >> 8;
     unsigned error;
     switch (function) {
@@ -384,6 +386,7 @@ void dos_file_interrupt(struct dos_frame *frame)
     case 0x68: error = file_handle(frame->bx) ? 0 : DOS_BAD_HANDLE; break;
     default: error = DOS_BAD_FUNCTION; break;
     }
+    program_memory = 0;
     if (error) {
         frame->ax = error;
         frame->flags |= CARRY;
