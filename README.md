@@ -631,19 +631,41 @@ PE/COFF EFI application by `lld-link`. ELF is a build intermediate.
 The DOS loader runs 16-bit COM and small MZ EXE binaries from `B:/bin`
 on BIOS and UEFI. Native applications use the static ELF32 loader.
 
-| Directory | Responsibility |
-| --- | --- |
-| `src/boot/bios`, `src/boot/uefi` | Firmware entry and platform services |
-| `src/arch/x86` | Protected-mode support and linker script |
-| `src/drivers` | Block devices, ATA PIO, EHCI USB storage, PS/2, and the console bitmap font |
-| `src/fs` | VFS drive routing, FAT12, and ext2 |
-| `src/kernel` | Bootstrap shell, console helpers, DOS executable loader and DOS file handles |
-| `edos/kernel` | Task scheduling, address spaces, executable startup, descriptor and IPC services, authorization, and the bootstrap desktop session |
-| `edos/abi` | Native services and DOS interrupts, followed by the Linux i386 syscall adapter |
-| `ddos/sdk`, `ddos/programs`, `ddos/desktop` | Native startup, libc and adapters, bundled programs, and Nano-X desktop apps |
-| `edos/include/edos`, `src/include` | Public EDOS ABI headers and private kernel headers, respectively |
-| `ddos/ports`, `tools` | Upstream build recipes and patches, and host build and image tools |
-| `system` | DDOS system-disk configuration, runit scripts, and bundled fonts |
+### Directory structure
+
+```text
+DDOS/
+├── edos/                     Kernel modules and public interfaces
+│   ├── abi/
+│   │   ├── native/           EDOS service dispatch
+│   │   ├── dos/              DOS emulator services
+│   │   └── linux_i386/       Linux syscall translation
+│   ├── include/edos/         Public EDOS ABI headers
+│   └── kernel/
+│       ├── exec/             ELF loading and process startup
+│       ├── io/               Descriptors, devices, pipes, and local sockets
+│       ├── mm/               Task memory and user address validation
+│       ├── security/         doas authorization
+│       ├── startup/          Bootstrap desktop session
+│       └── task/             Scheduling, task lifecycle, signals, and accounting
+├── src/                      Firmware and other sources linked into EDOS
+│   ├── arch/x86/             Protected mode, privilege transitions, and linker script
+│   ├── boot/                 BIOS and UEFI loaders and handoff
+│   ├── drivers/              Block I/O, ATA, EHCI USB storage, PS/2, and console font
+│   ├── fs/                   VFS drive routing, FAT12, and ext2
+│   ├── include/              Private kernel headers
+│   └── kernel/               Bootstrap shell, console helpers, and DOS loader and file services
+├── ddos/                     DDOS userland sources
+│   ├── desktop/              Nano-X integration and desktop apps
+│   ├── ports/                Bundled upstream software recipes and patches
+│   ├── programs/             doas, dosvm, auto-part, and the native demo
+│   └── sdk/                  C runtime, native libc, headers, and compatibility adapters
+├── system/                   System disk configuration, runit scripts, and fonts
+├── tools/                    Host build scripts, image builders, and runtime smoke test
+├── site/                     Project website and component documentation
+├── build.py                  Assemble the DDOS distribution
+└── boot.py                   Launch DDOS in QEMU
+```
 
 Native applications include SDK headers from `ddos/sdk/include` and EDOS
 ABI headers from `edos/include`. Headers under `src/include` are for
