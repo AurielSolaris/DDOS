@@ -1,4 +1,4 @@
-#include "dos.h"
+#include "dos_internal.h"
 
 #include "bytes.h"
 #include "ext2.h"

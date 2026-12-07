@@ -1,8 +1,11 @@
 # DDOS
 
-DDOS (DOS Derived OS) is a C and NASM operating system based on the published
-MS-DOS 4.0 source. It has a 32-bit x86 kernel, BIOS and x64 UEFI boot paths, a
-DOS-compatible Ring 2 emulator, and a persistent ext2 data volume.
+DDOS (DOS Derived OS) is a 32-bit x86 operating system based on the
+published MS-DOS 4.0 source. **EDOS (Extend DOS Kernel)** is its
+modular monolithic kernel, written in C and NASM. **DDOS** assembles
+EDOS with the shell, SDK, init, desktop, bundled tools, and the system
+image. It boots through BIOS or x64 UEFI and runs DOS COM and MZ programs
+in a protected emulator.
 
 ## Project website
 
@@ -12,7 +15,7 @@ It includes an interactive desktop preview with draggable app windows,
 a keyboard-driven simulated terminal, and a QEMU build guide.
 
 The [DDOS specification](https://dos-extend.vercel.app/#/docs) explains
-the firmware handoff, memory and privilege model, DOS and native ABIs,
+the EDOS and DDOS source boundaries, firmware handoff, privilege model, DOS and native ABIs,
 filesystems, drivers and IPC, runit, graphics, desktop apps, and build
 artifacts. Each component page describes its execution flow, interfaces,
 current limits, and source files.
@@ -313,9 +316,11 @@ physical disks and run cfdisk on regular disk-image files it can write.
 Run `RUN` in the DDOS shell to start the default C demo as Ring 2 code.
 Build your own small program with `python build.py --app path/to/app.c`
 and include `<ddos.h>`. The build links it with the startup code and
-minimal C library in `user/` and installs it at `B:/bin/ddosapp`.
+minimal C library in `ddos/sdk/` and installs it at `B:/bin/ddosapp`.
 
-The native ELF compatibility gate at `INT 80h` accepts Linux i386 syscall numbers and register order.
+The `INT 80h` gateway dispatches EDOS native services and DOS emulator
+calls before passing Linux i386 calls to the compatibility adapter. The
+adapter uses the Linux i386 syscall numbers and register order.
 `EAX` carries the number or result. Arguments are in `EBX`, `ECX`,
 `EDX`, `ESI`, `EDI`, and `EBP`. Errors are negative errno values.
 The C library covers file I/O, vector reads and writes, seek, heap and anonymous
@@ -384,8 +389,8 @@ reports tasks in its current native session. To watch other programs
 started by the same shell, launch htop from that shell.
 
 The port follows the FreeBSD process-table backend's snapshot model.
-[DDOS native libc](/user/process_status.c) reads the kernel's native task
-snapshot, and the [user-space BSD adapter](/user/compat/bsd_process.c)
+[DDOS native libc](ddos/sdk/process_status.c) reads the kernel's native task
+snapshot, and the [user-space BSD adapter](ddos/sdk/compat/bsd_process.c)
 provides process records to htop. The terminal UI links statically with
 the DDOS musl build and ncurses. The process list shows PID, execution
 layer, state, CPU time and usage, and mapped memory. The memory bar
@@ -485,7 +490,7 @@ python build.py --desktop
 The builder installs the available static ELF32 outputs as regular files
 in `B:/bin`. Use `--busybox FILE`, `--runit DIR`, or `--microwindows DIR`
 to use explicitly supplied binaries. BusyBox provides `busybox` and
-`sh` with the [Hush and applet configuration](tools/busybox.config).
+`sh` with the [Hush and applet configuration](ddos/ports/busybox/busybox.config).
 The runit tools are `runit`, `runit-init`, `runsvdir`, `runsv`, and `sv`.
 The graphics build installs `nano-X`, `nanowm`, `taskbar`, `calculator`,
 `settings`, `task_mgr`, `file_manager`, `notepad`, `calendar`, `clock`, `snake`, and the `desktop` launcher.
@@ -603,6 +608,20 @@ The desktop bitmap fallback uses the public-domain [font8x8 bitmap font](https:/
 
 ## Toolchain and source layout
 
+EDOS links the scheduler, memory manager, executable loader, filesystems,
+device drivers, and ABI handlers into one kernel image per firmware
+target. Task, descriptor, IPC, console, and desktop-session modules own
+their respective state. The current build links the bootstrap shell into
+EDOS and starts runit or the desktop through the linked session code.
+
+| Command | Output |
+| --- | --- |
+| `python -m tools.build_edos` | EDOS kernel, BIOS boot image, UEFI application, and both kernel link maps |
+| `python build.py` | EDOS boot artifacts, DDOS native apps, packaged ext2 system disk, and a persistent data disk if one needs to be created |
+| `python boot.py --uefi` | Boots the assembled DDOS system in QEMU with UEFI and GOP |
+
+The link maps are `build/kernel.map` and `build/uefi-kernel.map`.
+
 Clang builds the freestanding kernel for `i386-none-elf` in 32-bit mode.
 NASM assembles the BIOS boot sector, x86 entry points, and UEFI payload.
 `ld.lld` links the ELF32 kernel with [the x86 linker script](src/arch/x86/kernel.ld).
@@ -610,7 +629,7 @@ NASM assembles the BIOS boot sector, x86 entry points, and UEFI payload.
 The x64 UEFI loader is built separately with Clang and linked as a
 PE/COFF EFI application by `lld-link`. ELF is a build intermediate.
 The DOS loader runs 16-bit COM and small MZ EXE binaries from `B:/bin`
-on BIOS. Native applications use the static ELF32 loader.
+on BIOS and UEFI. Native applications use the static ELF32 loader.
 
 | Directory | Responsibility |
 | --- | --- |
@@ -618,9 +637,42 @@ on BIOS. Native applications use the static ELF32 loader.
 | `src/arch/x86` | Protected-mode support and linker script |
 | `src/drivers` | Block devices, ATA PIO, EHCI USB storage, PS/2, and the console bitmap font |
 | `src/fs` | VFS drive routing, FAT12, and ext2 |
-| `src/kernel` | Shell, console helpers, DOS executable loader and DOS file handles |
-| `user` | Native startup code, C library, linker script, demo, and Nano-X desktop apps |
-| `src/include`, `tools` | Shared interfaces and the host-side ext2 formatter |
+| `src/kernel` | Bootstrap shell, console helpers, DOS executable loader and DOS file handles |
+| `edos/kernel` | Task scheduling, address spaces, executable startup, descriptor and IPC services, authorization, and the bootstrap desktop session |
+| `edos/abi` | Native services and DOS interrupts, followed by the Linux i386 syscall adapter |
+| `ddos/sdk`, `ddos/programs`, `ddos/desktop` | Native startup, libc and adapters, bundled programs, and Nano-X desktop apps |
+| `edos/include/edos`, `src/include` | Public EDOS ABI headers and private kernel headers, respectively |
+| `ddos/ports`, `tools` | Upstream build recipes and patches, and host build and image tools |
+| `system` | DDOS system-disk configuration, runit scripts, and bundled fonts |
+
+Native applications include SDK headers from `ddos/sdk/include` and EDOS
+ABI headers from `edos/include`. Headers under `src/include` are for
+the kernel build. The process snapshot structure lives in EDOS, while
+`<ddos/process_status.h>` declares the SDK function that reads it.
+
+The `tools/build-*.sh` commands invoke the corresponding recipes in
+`ddos/ports`. The htop and cfdisk recipes use the same ncurses build and
+terminal description under `ddos/ports/ncurses`.
+
+### EDOS modularization
+
+| Stage | Status | Work and validation |
+| --- | --- | --- |
+| 1 | Complete | Separated the EDOS and DDOS build entry points. Compared kernel binaries and ELF layouts with the baseline and ran BIOS and UEFI smoke tests. |
+| 2 | Complete | Split public ABI headers from kernel headers and grouped the SDK and port recipes. Rebuilt ports and ran a public-header-only SDK client on BIOS and UEFI. |
+| 3 | Complete | Split the native runtime into EDOS subsystems and routed Linux i386 calls through the compatibility adapter. Ran the native runtime regression on BIOS and UEFI and checked NanoWM startup and return on UEFI. |
+| 4 | Deferred | Explicit VFS mount and file references and a shared authorization check for native and emulated disk writes. |
+| 5 | Complete | Documented the current architecture and build paths in the README and website and verified the site build and source links. |
+
+Moving the bootstrap shell and desktop startup policy into DDOS userspace
+and providing a standalone EDOS diagnostic boot are future work.
+
+The [native runtime smoke program](tools/tests/native_runtime.c) checks
+fork, exec, wait, descriptor sharing and close-on-exec, blocking pipes,
+poll timeouts, signal delivery, memory protection, and local sockets.
+Build it with the static i386 musl toolchain, name the binary
+`stage3check`, and pass it to `build.py --file`. On a disposable data
+disk, run `RUN /bin/stage3check` under both BIOS and UEFI.
 
 ## QEMU smoke checks
 
@@ -659,7 +711,7 @@ filename so the destination is available.
 | PS/2, framebuffer, and guest power | DDOS drivers and QEMU integration. The PS/2 packet handling was informed by [Linux psmouse](https://github.com/torvalds/linux/blob/master/drivers/input/mouse/psmouse-base.c) and [FreeBSD psm](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/atkbdc/psm.c). The QEMU launcher uses [firmware configuration](https://www.qemu.org/docs/master/specs/fw_cfg.html), and guest shutdown uses [QEMU's PIIX4 ACPI controller](https://github.com/qemu/qemu/blob/master/hw/acpi/piix4.c). |
 | Native ABI, pipes, and local sockets | DDOS runtime with a subset of the Linux i386 syscall ABI for musl. The named-pipe namespace follows Windows naming and the interface split was informed by [Wine](https://github.com/wine-mirror/wine/blob/master/server/named_pipe.c). DDOS implements its own queues and local socket adapter. |
 | doas | DDOS-native console client and kernel disk authorization. The command name follows [OpenBSD doas](https://man.openbsd.org/doas.1). |
-| C libraries | The small freestanding library in `user/` is DDOS code. The optional static libc is [upstream musl](https://git.musl-libc.org/git/musl/) with a local i386 TLS selector adjustment for Ring 2. |
+| C libraries | The small freestanding library in `ddos/sdk/` is DDOS code. The optional static libc is [upstream musl](https://git.musl-libc.org/git/musl/) with a local i386 TLS selector adjustment for Ring 2. |
 | BusyBox and runit | Upstream [BusyBox](https://busybox.net/) supplies Hush and its configured applets. Upstream [runit](https://github.com/g-pape/runit) is cross-built by DDOS. The applet configuration, stage scripts, shell service, and image integration are local. |
 | Frame presentation | DDOS shadow-buffer and changed-rectangle copy for GOP, guided by [Linux DRM damage handling](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/drm_plane.c) and [FreeBSD's EFI framebuffer console](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/vt/hw/efifb/efifb.c). |
 | Graphics server and window manager | [Microwindows](https://github.com/ghaerr/microwindows) supplies Nano-X and the floating NanoWM. DDOS provides its input adapters, build configuration, desktop startup, and blue window colors. |

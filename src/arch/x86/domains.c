@@ -1,6 +1,6 @@
 #include "x86_domains.h"
 #include "native.h"
-#include "desktop_status.h"
+#include <edos/desktop_status.h>
 
 #include <stdbool.h>
 

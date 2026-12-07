@@ -72,7 +72,7 @@ function Overview() {
             <div className="hero-content">
                 <div className="kicker hero-kicker"><span/> DOS DERIVED OPERATING SYSTEM</div>
                 <h1 id="hero-heading">A new life<br/>for <em>DOS.</em></h1>
-                <p>A 32-bit operating system with DOS roots, a floating desktop, and a kernel written in C and NASM.</p>
+                <p>A 32-bit operating system with DOS roots and a floating desktop, built on EDOS, a modular monolithic kernel written in C and NASM.</p>
                 <div className="hero-actions">
                     <Link className="button button--primary" to="/desktop"><Play size={16} fill="currentColor"/> Try the desktop</Link>
                     <SourceLink/>

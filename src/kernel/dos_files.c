@@ -1,6 +1,6 @@
 #include "console.h"
 #include "ext2.h"
-#include "dos.h"
+#include "dos_internal.h"
 #include "vfs.h"
 
 enum {

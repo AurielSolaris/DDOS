@@ -1,4 +1,4 @@
-#include "console_keys.h"
+#include <edos/console_keys.h>
 #include "platform.h"
 #include "ps2.h"
 

@@ -7,16 +7,13 @@ import shutil
 import subprocess
 import tempfile
 
+from tools.build_common import BIOS_IMAGE, EFI_DIRECTORY, EFI_PATH, ROOT, SYSTEM_IMAGE
 from tools.disk_image import data_image_format, data_image_path
 from tools.host import LINUX, WINDOWS, arch_linux
 from tools.mkext2 import MAX_DATA_GIB
 
-ROOT = Path(__file__).resolve().parent
-IMAGE = Path("build/ddos.img")
 DATA = data_image_path(MAX_DATA_GIB, "qcow2")
 DEFAULT_RAM_MIB, MAX_RAM_MIB = 4096, 8192
-SYSTEM = Path("build/system.ext2")
-EFI = Path("build/uefi/EFI/BOOT/BOOTX64.EFI")
 EMULATORS = ("qemu-system-i386", "qemu-system-x86_64")
 
 
@@ -64,7 +61,7 @@ def main():
     startup_options.add_argument("--runit", action="store_true", help="boot UEFI with runit as PID 1")
     startup_options.add_argument("--calculator", action="store_true", help="boot UEFI and open the calculator")
     parser.add_argument("--debug-log", type=Path, help="write guest debug console output to a file")
-    parser.add_argument("--system-image", type=Path, default=SYSTEM, help="ext2 system image to boot")
+    parser.add_argument("--system-image", type=Path, default=SYSTEM_IMAGE, help="ext2 system image to boot")
     parser.add_argument("--usb-image", type=Path, help="attach a raw image as a USB 2.0 storage device")
     storage = parser.add_mutually_exclusive_group()
     storage.add_argument("--data-image", type=Path, help="persistent ext2 data image to attach")
@@ -91,7 +88,7 @@ def main():
     if args.debug_log:
         debug = ("-debugcon", f"file:{args.debug_log.resolve().as_posix()}")
 
-    if not (ROOT / (EFI if args.uefi else IMAGE)).is_file():
+    if not (ROOT / (EFI_PATH if args.uefi else BIOS_IMAGE)).is_file():
         raise SystemExit("DDOS image is missing. Run python build.py first.")
     qemu = find_qemu(args.uefi)
     if qemu is None:
@@ -128,14 +125,14 @@ def main():
                 shutil.copyfile(system_image, system_copy)
                 system_option = system_copy.as_posix().replace(",", ",,")
                 data_disk += ("-drive", f"file={system_option},format=raw,if=ide,index=2")
-            elif startup_app or args.system_image != SYSTEM:
+            elif startup_app or args.system_image != SYSTEM_IMAGE:
                 raise SystemExit(f"DDOS system image was not found: {system_image}")
             if args.uefi:
                 code, variables = find_firmware(qemu)
                 code_path = code.as_posix().replace(",", ",,")
                 vars_path = Path(shutil.copyfile(variables, scratch / "vars.fd"))
                 esp = scratch / "esp"
-                shutil.copytree(ROOT / "build/uefi", esp)
+                shutil.copytree(ROOT / EFI_DIRECTORY, esp)
                 vars_option = vars_path.as_posix().replace(",", ",,")
                 esp_option = esp.as_posix().replace(",", ",,")
                 command = (
@@ -146,7 +143,7 @@ def main():
                 )
             else:
                 boot_image = scratch / "ddos.img"
-                shutil.copyfile(ROOT / IMAGE, boot_image)
+                shutil.copyfile(ROOT / BIOS_IMAGE, boot_image)
                 boot_option = boot_image.as_posix().replace(",", ",,")
                 command = (qemu, *machine, "-drive", f"file={boot_option},format=raw,if=floppy",
                            "-boot", "a", *data_disk, *debug)
