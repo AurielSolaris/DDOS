@@ -3,6 +3,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum { EHCI_BOUNCE_BYTES = 3584 };
+
 struct usb_endpoint {
     unsigned number, packet, toggle;
 };

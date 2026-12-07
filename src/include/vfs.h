@@ -10,6 +10,12 @@ struct vfs_path {
     const char *name;
 };
 
+enum { VFS_PHYSICAL_DISKS = 3 };
+struct block_device;
+int vfs_physical_disk(const char *path);
+const struct block_device *vfs_disk(unsigned disk);
+bool vfs_disk_writable(unsigned disk);
+
 void vfs_mount(void);
 bool vfs_select(enum volume);
 static inline bool vfs_ext2(enum volume volume)

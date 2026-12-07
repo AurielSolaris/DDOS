@@ -5,7 +5,7 @@
 #include "ehci.h"
 #include "fat12.h"
 
-static bool boot_mounted;
+static bool boot_mounted, disk_mounted[VFS_PHYSICAL_DISKS];
 static struct block_device ata_disks[2], usb_disk;
 
 void vfs_mount(void)
@@ -14,13 +14,46 @@ void vfs_mount(void)
     for (unsigned unit = 0; unit < 2; ++unit) {
         ext2_select(unit);
         ata_block_device(unit, &ata_disks[unit]);
-        ext2_mount(&ata_disks[unit]);
+        disk_mounted[unit] = ext2_mount(&ata_disks[unit]);
     }
     if (usb_storage_device(&usb_disk)) {
         ext2_select(2);
-        ext2_mount(&usb_disk);
+        disk_mounted[2] = ext2_mount(&usb_disk);
     }
     ext2_select(0);
+}
+
+int vfs_physical_disk(const char *path)
+{
+    const char *prefix = "\\\\.\\PhysicalDrive";
+    while (*prefix) {
+        unsigned ch = (unsigned char)*path++;
+        if (ch >= 'a' && ch <= 'z')
+            ch -= 'a' - 'A';
+        unsigned expected = (unsigned char)*prefix++;
+        if (expected >= 'a' && expected <= 'z')
+            expected -= 'a' - 'A';
+        if (ch != expected)
+            return -1;
+    }
+    unsigned disk = (unsigned char)*path - '0';
+    return disk < VFS_PHYSICAL_DISKS && !path[1] ? (int)disk : -1;
+}
+
+const struct block_device *vfs_disk(unsigned disk)
+{
+    if (disk >= VFS_PHYSICAL_DISKS)
+        return 0;
+    const struct block_device *device = disk < 2 ? &ata_disks[disk] : &usb_disk;
+    return device->sectors ? device : 0;
+}
+
+bool vfs_disk_writable(unsigned disk)
+{
+    const struct block_device *device = vfs_disk(disk);
+    if (!device || !device->write_sectors || !device->flush)
+        return false;
+    return !disk_mounted[disk];
 }
 
 bool vfs_select(enum volume volume)

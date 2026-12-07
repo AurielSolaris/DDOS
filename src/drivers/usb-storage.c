@@ -51,24 +51,24 @@ static bool command(const uint8_t *cdb, unsigned cdb_length, bool in,
     return !status[12] && !read32(status + 8);
 }
 
-static bool transfer(uint32_t lba, void *buffer, bool in)
+static bool transfer(uint32_t lba, unsigned count, void *buffer, bool in)
 {
     uint8_t cdb[10] = {in ? 0x28 : 0x2a};
     store_be32(cdb + 2, lba);
-    cdb[8] = 1;
-    return command(cdb, sizeof(cdb), in, buffer, BLOCK_SECTOR_BYTES);
+    cdb[8] = count;
+    return command(cdb, sizeof(cdb), in, buffer, count * BLOCK_SECTOR_BYTES);
 }
 
-static bool read_sector(unsigned unit, uint32_t lba, void *buffer)
+static bool read_sectors(unsigned unit, uint32_t lba, unsigned count, void *buffer)
 {
     (void)unit;
-    return transfer(lba, buffer, true);
+    return transfer(lba, count, buffer, true);
 }
 
-static bool write_sector(unsigned unit, uint32_t lba, const void *buffer)
+static bool write_sectors(unsigned unit, uint32_t lba, unsigned count, const void *buffer)
 {
     (void)unit;
-    return transfer(lba, (void *)buffer, false);
+    return transfer(lba, count, (void *)buffer, false);
 }
 
 static bool sync_disk(unsigned unit)
@@ -135,7 +135,11 @@ bool usb_storage_device(struct block_device *disk)
                 uint32_t last = be32(response);
                 if (last == UINT32_MAX || be32(response + 4) != BLOCK_SECTOR_BYTES)
                     break;
-                *disk = (struct block_device){last + 1, 0, read_sector, write_sector, sync_disk};
+                *disk = (struct block_device){
+                    .sectors = last + 1, .flush = sync_disk,
+                    .batch_sectors = EHCI_BOUNCE_BYTES / BLOCK_SECTOR_BYTES,
+                    .read_sectors = read_sectors, .write_sectors = write_sectors,
+                };
                 return true;
             }
             command(sense, sizeof(sense), true, response, sizeof(response));

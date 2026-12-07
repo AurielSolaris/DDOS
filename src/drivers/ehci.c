@@ -8,7 +8,7 @@ enum {
     CONFIG = 0x40, PORTS = 0x44, PORT_CHANGE = 0x2a,
     RUN = 1, RESET = 2, ASYNC_ENABLE = 0x20, HALTED = 0x1000, ASYNC_ACTIVE = 0x8000,
     TERMINATE = 1, QH_LINK = 2, ACTIVE = 0x80, FAILED = 0x7c,
-    USB_OUT = 0, USB_IN = 1, USB_SETUP = 2, BOUNCE_BYTES = 1024,
+    USB_OUT = 0, USB_IN = 1, USB_SETUP = 2,
 };
 
 struct transfer {
@@ -23,7 +23,7 @@ struct queue {
 struct dma_area {
     struct queue head, request;
     struct transfer td[3];
-    uint8_t setup[8], buffer[BOUNCE_BYTES];
+    uint8_t setup[8], buffer[EHCI_BOUNCE_BYTES];
 };
 
 static struct dma_area dma __attribute__((section(".usb_workspace"), aligned(4096)));
@@ -265,7 +265,7 @@ static void move_bytes(void *output, const void *input, unsigned length)
 bool ehci_control(unsigned address, unsigned type, unsigned request, unsigned value,
                   unsigned index, void *buffer, unsigned length)
 {
-    if (length > BOUNCE_BYTES)
+    if (length > EHCI_BOUNCE_BYTES)
         return false;
     bool in = type & 0x80;
     dma.setup[0] = type;
@@ -292,7 +292,7 @@ bool ehci_control(unsigned address, unsigned type, unsigned request, unsigned va
 
 bool ehci_bulk(unsigned address, struct usb_endpoint *ep, bool in, void *buffer, unsigned length)
 {
-    if (!length || length > BOUNCE_BYTES || !ep->packet)
+    if (!length || length > EHCI_BOUNCE_BYTES || !ep->packet)
         return false;
     if (!in)
         move_bytes(dma.buffer, buffer, length);

@@ -356,6 +356,8 @@ static void help(void)
           "  DISKS              Show ext2 volume capacity and free space\r\n"
           "  VER                Show version and CPU mode\r\n"
           "  RUN [path]         Run a native ELF or the C demo\r\n"
+          "  CFDISK [options] disk  Edit a physical disk or disk image\r\n"
+          "  AUTO-PART disk     Partition an empty physical disk\r\n"
           "  CALC               Open the desktop calculator (UEFI)\r\n"
           "  RUNIT              Start experimental runit as PID 1\r\n"
           "  NANOWM             Start the Nano-X desktop (UEFI)\r\n"
@@ -383,6 +385,20 @@ static void command(char *line)
         disk_info();
     } else if (equals(line, "RUN")) {
         native_start(directory_for('D'), *arguments ? arguments : "/bin/ddosapp", false);
+    } else if (equals(line, "CFDISK") || equals(line, "AUTO-PART")) {
+        const char *program = equals(line, "CFDISK") ? "B:/bin/cfdisk" : "B:/bin/auto-part";
+        const char *options[8];
+        unsigned count = 0;
+        while (*arguments && count < 7) {
+            options[count++] = arguments;
+            arguments = next_word(arguments);
+        }
+        if (*arguments) {
+            print("Too many arguments\r\n");
+            return;
+        }
+        options[count] = 0;
+        native_start_args(directory_for('D'), program, options);
     } else if (equals(line, "RUNIT")) {
         native_init_session();
     } else if (equals(line, "NANOWM")) {

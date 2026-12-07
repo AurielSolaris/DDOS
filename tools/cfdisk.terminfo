@@ -1,0 +1,8 @@
+ddos-cfdisk|DDOS native text console,
+	cols#80, lines#25,
+	bel=^G, cr=^M, cub1=^H, cud1=^J,
+	clear=\E[2J, cup=\E[%i%p1%d;%p2%dH, el=\E[K,
+	sgr0=\E[0m, rev=\E[7m, bold=\E[1m, smso=\E[7m, rmso=\E[0m,
+	kcuu1=\220, kcud1=\221, kpp=\222, knp=\223,
+	kcub1=\224, kcuf1=\225, khome=\226, kend=\227, kdch1=\230,
+	kbs=^H, kent=^M,

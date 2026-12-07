@@ -64,6 +64,20 @@ void platform_clear(void)
     x = y = 0;
 }
 
+void platform_cursor(unsigned row, unsigned column)
+{
+    x = column * CELL_WIDTH;
+    y = row * CELL_HEIGHT;
+}
+
+void platform_erase_line(void)
+{
+    for (unsigned row = y; row < y + CELL_HEIGHT; ++row) {
+        for (unsigned col = x; col < video->width; ++col)
+            pixel(video->framebuffer + (row * video->stride + col) * 4, 0);
+    }
+}
+
 static void newline(void)
 {
     y += CELL_HEIGHT;
@@ -75,6 +89,8 @@ static void newline(void)
 
 void platform_putc(unsigned character)
 {
+    bool reverse = character & PLATFORM_REVERSE;
+    character &= 0xff;
     outb(0xe9, character);
     if (character == '\r') {
         x = 0;
@@ -90,7 +106,8 @@ void platform_putc(unsigned character)
             for (unsigned bit = 0; bit < CELL_WIDTH; ++bit) {
                 uint32_t address = video->framebuffer +
                     ((y + row) * video->stride + x + bit) * 4;
-                pixel(address, ((coverage >> (2 * bit)) & 3) * 0x00555555);
+                unsigned shade = (coverage >> (2 * bit)) & 3;
+                pixel(address, (reverse ? 3 - shade : shade) * 0x00555555);
             }
         }
         x += CELL_WIDTH;
@@ -192,7 +209,8 @@ unsigned run_program(uint32_t directory, uint32_t entry, uint32_t stack)
 void uefi_kernel_main(uint32_t kernel_base)
 {
     x86_domains_configure(kernel_base, video->domain_arena, video->domain_bytes);
-    x86_native_configure(video->domain_arena + video->domain_bytes);
+    x86_native_configure(video->domain_arena + video->domain_bytes,
+                         DDOS_X86_NATIVE_PAGES * NATIVE_PAGE);
     native_fb_configure(video->framebuffer, video->shadow, video->width, video->height,
                         video->stride, video->format);
     ps2_init();

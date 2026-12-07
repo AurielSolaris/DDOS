@@ -2,24 +2,38 @@
 
 bool block_read(const struct block_device *device, uint32_t lba, unsigned count, void *buffer)
 {
-    if (!device || !device->read_sector || lba > device->sectors || count > device->sectors - lba)
+    if (!device || !device->read_sectors || !device->batch_sectors ||
+        lba > device->sectors || count > device->sectors - lba)
         return false;
     uint8_t *bytes = buffer;
-    for (unsigned i = 0; i < count; ++i) {
-        if (!device->read_sector(device->unit, lba + i, bytes + i * BLOCK_SECTOR_BYTES))
+    while (count) {
+        unsigned chunk = device->batch_sectors;
+        if (chunk > count)
+            chunk = count;
+        if (!device->read_sectors(device->unit, lba, chunk, bytes))
             return false;
+        lba += chunk;
+        count -= chunk;
+        bytes += chunk * BLOCK_SECTOR_BYTES;
     }
     return true;
 }
 
 bool block_write(const struct block_device *device, uint32_t lba, unsigned count, const void *buffer)
 {
-    if (!device || !device->write_sector || lba > device->sectors || count > device->sectors - lba)
+    if (!device || !device->write_sectors || !device->batch_sectors ||
+        lba > device->sectors || count > device->sectors - lba)
         return false;
     const uint8_t *bytes = buffer;
-    for (unsigned i = 0; i < count; ++i) {
-        if (!device->write_sector(device->unit, lba + i, bytes + i * BLOCK_SECTOR_BYTES))
+    while (count) {
+        unsigned chunk = device->batch_sectors;
+        if (chunk > count)
+            chunk = count;
+        if (!device->write_sectors(device->unit, lba, chunk, bytes))
             return false;
+        lba += chunk;
+        count -= chunk;
+        bytes += chunk * BLOCK_SECTOR_BYTES;
     }
     return true;
 }

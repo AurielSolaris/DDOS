@@ -127,13 +127,17 @@ def install_directory(fs, number, parent, source):
     fs.directory(number, parent, entries)
 
 
-def build_system(output, app, files, busybox, runit=None, microwindows=None, wallpaper=None):
+def build_system(output, app, files, busybox, runit=None, microwindows=None, wallpaper=None, *, cfdisk=None, auto_part=None):
     fs = SystemImage()
     binary, configs, temporary, fonts = (fs.reserve_inode() for _ in range(4))
     programs = {"ddosapp": app.read_bytes()}
     if busybox:
         data = static_i386(busybox)
         programs.update(busybox=data, sh=data)
+    if cfdisk:
+        programs["cfdisk"] = static_i386(cfdisk)
+    if auto_part:
+        programs["auto-part"] = static_i386(auto_part)
     for source, names in (
         (runit, ("runit", "runit-init", "runsvdir", "runsv", "sv")),
         (microwindows, ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake", "calendar", "clock", "desktop")),

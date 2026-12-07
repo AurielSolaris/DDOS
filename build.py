@@ -131,6 +131,8 @@ def main():
                         help="build a Ring 2 C application in place of the default demo")
     parser.add_argument("--busybox", type=Path,
                         help="install an i386 static BusyBox as B:/bin/busybox and B:/bin/sh")
+    parser.add_argument("--cfdisk", type=Path, help="install a static i386 cfdisk as B:/bin/cfdisk")
+    parser.add_argument("--auto-part", type=Path, help="install a static i386 auto-part as B:/bin/auto-part")
     parser.add_argument("--runit", type=Path, help="directory containing static runit tools")
     parser.add_argument("--microwindows", type=Path, help="directory containing static Nano-X desktop programs")
     parser.add_argument("--wallpaper", type=Path,
@@ -151,6 +153,10 @@ def main():
         parser.error(f"Required tools not found on PATH: {', '.join(missing)}.{hint}")
     if args.busybox is None and (BUILD / "busybox").is_file():
         args.busybox = BUILD / "busybox"
+    if args.cfdisk is None and (BUILD / "cfdisk").is_file():
+        args.cfdisk = BUILD / "cfdisk"
+    if args.auto_part is None and (BUILD / "auto-part").is_file():
+        args.auto_part = BUILD / "auto-part"
     if args.runit is None and all((BUILD / "runit" / name).is_file()
                                   for name in ("runit", "runit-init", "runsvdir", "runsv", "sv")):
         args.runit = BUILD / "runit"
@@ -198,7 +204,7 @@ def main():
         image = make_boot_image((BUILD / "boot.bin").read_bytes(),
                                 (BUILD / "kernel.bin").read_bytes())
         build_system(args.system_image, native_app, args.file, args.busybox, args.runit,
-                     args.microwindows, wallpaper)
+                     args.microwindows, wallpaper, cfdisk=args.cfdisk, auto_part=args.auto_part)
     except PermissionError as error:
         if WINDOWS and getattr(error, "winerror", None) in (5, 32):
             parser.error(f"Windows could not replace {args.system_image}. "

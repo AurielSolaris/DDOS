@@ -146,14 +146,16 @@ static bool ata_flush(void)
     delay();
     return wait_for(READY, DRQ, true);
 }
-static bool read_sector(unsigned unit, uint32_t lba, void *buffer)
+static bool read_sectors(unsigned unit, uint32_t lba, unsigned count, void *buffer)
 {
+    (void)count; /* The block layer sends one sector per ATA call. */
     ata_select(unit);
     return ata_read(lba, buffer);
 }
 
-static bool write_sector(unsigned unit, uint32_t lba, const void *buffer)
+static bool write_sectors(unsigned unit, uint32_t lba, unsigned count, const void *buffer)
 {
+    (void)count;
     ata_select(unit);
     return ata_write(lba, buffer);
 }
@@ -168,6 +170,9 @@ bool ata_block_device(unsigned unit, struct block_device *out)
 {
     ata_select(unit);
     uint32_t sectors = ata_probe();
-    *out = (struct block_device){sectors, unit, read_sector, write_sector, flush_device};
+    *out = (struct block_device){
+        .sectors = sectors, .unit = unit, .batch_sectors = 1,
+        .read_sectors = read_sectors, .write_sectors = write_sectors, .flush = flush_device,
+    };
     return sectors != 0;
 }

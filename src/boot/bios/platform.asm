@@ -41,9 +41,7 @@ _start:
     int 0x15
     pop ds
     jc .no_extended
-    cmp ax, 28864              ; 28 MiB of task and staging images plus 192 KiB of metadata.
-    jb .no_extended
-    mov byte [extended_available], 1
+    mov [extended_kib], ax
 .no_extended:
     xor ax, ax
     mov es, ax
@@ -65,6 +63,7 @@ _start:
 section .text progbits alloc exec nowrite align=1
 bits 32
 global platform_putc, platform_getc, platform_try_getc, platform_clear, platform_read
+global platform_cursor, platform_erase_line
 global platform_ram_kib
 global platform_has_mouse, platform_mouse_pending, platform_mouse_read
 global platform_can_run, platform_boot_option, copy_to_program, copy_from_program, run_program
@@ -87,12 +86,13 @@ protected_entry:
     push dword KERNEL_BASE
     call x86_domains_configure
     add esp, 16
-    cmp byte [extended_available], 0
-    je .kernel
+    movzx eax, word [extended_kib]
+    shl eax, 10
     sub esp, 8
+    push eax
     push dword 0x100000 - KERNEL_BASE
     call x86_native_configure
-    add esp, 12
+    add esp, 16
 .kernel:
     call kernel_main
 .halt:
@@ -114,6 +114,16 @@ platform_try_getc:
 
 platform_clear:
     mov ecx, clear
+    jmp call_bios
+
+platform_cursor:
+    mov dh, [esp + 4]
+    mov dl, [esp + 8]
+    mov ecx, cursor
+    jmp call_bios
+
+platform_erase_line:
+    mov ecx, erase_line
     jmp call_bios
 
 platform_read:
@@ -231,6 +241,20 @@ putc:
     pushad
     push ds
     push es
+    cmp al, 32
+    jb .teletype
+    push ax
+    mov bl, 7
+    test ah, 1
+    jz .attribute
+    mov bl, 0x70
+.attribute:
+    xor bh, bh
+    mov cx, 1
+    mov ah, 9
+    int 0x10
+    pop ax
+.teletype:
     mov ah, 0x0e
     mov bx, 0x0007
     int 0x10
@@ -239,13 +263,33 @@ putc:
     popad
     ret
 
+service_keyboard:
+    ; A PIC reinitialization at a native task switch can discard a
+    ; keyboard IRQ edge while the byte is still in the 8042.
+    cli
+    in al, 0x64
+    and al, 0x21
+    cmp al, 1
+    jne .done
+    mov al, 0x0a
+    out 0x20, al
+    in al, 0x20
+    test al, 2
+    jnz .done
+    int 0x09
+.done:
+    sti
+    ret
+
 getc:
+    call service_keyboard
     xor ax, ax
     int 0x16
     movzx eax, ax
     ret
 
 try_getc:
+    call service_keyboard
     mov ah, 1
     int 0x16
     jnz getc
@@ -254,6 +298,23 @@ try_getc:
 
 clear:
     mov ax, 0x0003
+    int 0x10
+    ret
+
+cursor:
+    xor bh, bh
+    mov ah, 2
+    int 0x10
+    ret
+
+erase_line:
+    xor bh, bh
+    mov ah, 3
+    int 0x10
+    mov cx, 80
+    sub cl, dl
+    mov ax, 0x0920
+    mov bx, 7
     int 0x10
     ret
 
@@ -432,7 +493,7 @@ real_idtr:
 
 section .bss nobits alloc noexec write align=4
 conventional_end resd 1
-extended_available resb 1
+extended_kib resw 1
 program_stack resd 1
 program_entry resd 1
 program_initial_stack resd 1

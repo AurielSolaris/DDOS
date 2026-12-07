@@ -1,6 +1,8 @@
 #include "native.h"
 
 #include "bytes.h"
+#include "block.h"
+#include "console_keys.h"
 #include "console.h"
 #include "desktop_status.h"
 #include "ext2.h"
@@ -21,15 +23,18 @@ enum {
     POLLIN = 1, POLLOUT = 4, POLLERR = 8, POLLHUP = 16, POLLNVAL = 32,
     SIGCHLD = 17, SIGCONT = 18, SIGKILL = 9, SIGSTOP = 19, SIGPIPE = 13,
     SA_RESTORER = 0x04000000, SA_RESTART = 0x10000000,
-    MOUSE_NODE = 5,
+    MOUSE_NODE = 5, PHYSICAL_DISK_NODE = 6,
     O_NONBLOCK = 0x800, O_NOCTTY = 0x100, O_LARGEFILE = 0x8000, O_CLOEXEC = 0x80000,
     O_DIRECTORY = 0x10000, O_NOFOLLOW = 0x20000,
+    FILE_LOCK_SHARED = 1u << 29, FILE_LOCK_EXCLUSIVE = 1u << 30,
 };
 
 enum task_state { FREE, RUNNABLE, WAIT_CHILD, WAIT_IO, WAIT_DESKTOP, ZOMBIE };
 
 struct file {
-    uint32_t inode, position, flags;
+    uint32_t inode;
+    uint64_t position;
+    uint32_t flags;
     enum volume volume;
     unsigned refs;
 };
@@ -42,7 +47,7 @@ struct process {
     char name[20];
     bool can_power, desktop_member;
     struct native_space space;
-    uint32_t cwd, brk, heap_start, mmap_start, mmap_end, tid_address;
+    uint32_t cwd, brk, heap_start, mmap_end, tid_address;
     uint32_t pid, parent, group, session, status;
     struct signal_action actions[32];
     uint32_t pending, mask[2], saved_mask[2];
@@ -81,7 +86,10 @@ struct native_runtime {
     uint32_t next_pid, now, installed_kib;
     uint8_t key, ui_scale;
     struct process *desktop_server, *desktop_manager, *desktop_owner;
-    bool launch_manager, init, console_cr;
+    bool launch_manager, init, console_cr, console_reverse;
+    uint8_t console_escape;
+    uint16_t console_row, console_col;
+    uint8_t console_mode[36];
     struct pipe pipes[PIPE_COUNT];
     struct local_socket sockets[PIPE_COUNT];
     char tmp_name[32];
@@ -216,6 +224,10 @@ static const char *virtual_name(const char *path)
 
 static unsigned node(const char *path)
 {
+    /* Linux compatibility aliases for the same DDOS physical drives. */
+    if (path[0] == 's' && path[1] == 'd' &&
+        path[2] >= 'a' && path[2] < 'a' + VFS_PHYSICAL_DISKS && !path[3])
+        return vfs_disk(path[2] - 'a') ? PHYSICAL_DISK_NODE + path[2] - 'a' : 0;
     if (same(path, "null"))
         return 1;
     if (same(path, "zero"))
@@ -224,7 +236,76 @@ static unsigned node(const char *path)
         return MOUSE_NODE;
     if (same(path, "fb0") && native_framebuffer())
         return 4;
+    const char *prefix = "PhysicalDrive", *suffix = path;
+    while (*prefix && *prefix == *suffix) {
+        ++prefix;
+        ++suffix;
+    }
+    if (!*prefix && *suffix >= '0' && *suffix < '0' + VFS_PHYSICAL_DISKS && !suffix[1])
+        return vfs_disk(*suffix - '0') ? PHYSICAL_DISK_NODE + *suffix - '0' : 0;
     return same(path, "console") || same(path, "tty") ? 3 : 0;
+}
+
+static const struct block_device *physical_disk(const struct file *file)
+{
+    if (file->volume != VFS_DEV || file->inode < PHYSICAL_DISK_NODE)
+        return 0;
+    return vfs_disk(file->inode - PHYSICAL_DISK_NODE);
+}
+
+static struct vfs_path native_path(const char *path, enum volume current)
+{
+    static const char *const names[] = {"PhysicalDrive0", "PhysicalDrive1", "PhysicalDrive2"};
+    int disk = vfs_physical_disk(path);
+    if (disk >= 0)
+        return (struct vfs_path){VFS_DEV, names[disk]};
+    return vfs_resolve(path, current, true);
+}
+
+static int disk_io(struct file *file, const struct block_device *disk,
+                   uint8_t *target, const uint8_t *source, unsigned size)
+{
+    uint64_t end = (uint64_t)disk->sectors * BLOCK_SECTOR_BYTES;
+    if (!size)
+        return 0;
+    if (file->position >= end)
+        return source ? -ENOSPC : 0;
+    if (size > end - file->position)
+        size = end - file->position;
+    unsigned done = 0;
+    while (done < size) {
+        uint32_t lba = file->position / BLOCK_SECTOR_BYTES;
+        unsigned offset = file->position % BLOCK_SECTOR_BYTES;
+        unsigned sectors = offset ? 0 : (size - done) / BLOCK_SECTOR_BYTES;
+        if (sectors > disk->batch_sectors)
+            sectors = disk->batch_sectors;
+        if (sectors) {
+            bool ok = source ? block_write(disk, lba, sectors, source + done) :
+                               block_read(disk, lba, sectors, target + done);
+            if (!ok)
+                return done ? (int)done : -EIO;
+            unsigned bytes = sectors * BLOCK_SECTOR_BYTES;
+            file->position += bytes;
+            done += bytes;
+            continue;
+        }
+        unsigned chunk = BLOCK_SECTOR_BYTES - offset;
+        if (chunk > size - done)
+            chunk = size - done;
+        uint8_t sector[BLOCK_SECTOR_BYTES];
+        if (!block_read(disk, lba, 1, sector))
+            return done ? (int)done : -EIO;
+        if (source) {
+            copy(sector + offset, source + done, chunk);
+            if (!block_write(disk, lba, 1, sector))
+                return done ? (int)done : -EIO;
+        } else {
+            copy(target + done, sector + offset, chunk);
+        }
+        file->position += chunk;
+        done += chunk;
+    }
+    return done;
 }
 
 static uint32_t start_dir(struct process *p, enum volume volume)
@@ -385,6 +466,19 @@ static unsigned console_key(void)
         if (!scan)
             return 0;
         runtime->key = scan & 0xff;
+        if (!runtime->key) {
+            switch (scan >> 8) {
+            case 0x48: runtime->key = DDOS_KEY_UP; break;
+            case 0x50: runtime->key = DDOS_KEY_DOWN; break;
+            case 0x49: runtime->key = DDOS_KEY_PAGE_UP; break;
+            case 0x51: runtime->key = DDOS_KEY_PAGE_DOWN; break;
+            case 0x4b: runtime->key = DDOS_KEY_LEFT; break;
+            case 0x4d: runtime->key = DDOS_KEY_RIGHT; break;
+            case 0x47: runtime->key = DDOS_KEY_HOME; break;
+            case 0x4f: runtime->key = DDOS_KEY_END; break;
+            case 0x53: runtime->key = DDOS_KEY_DELETE; break;
+            }
+        }
     }
     return runtime->key;
 }
@@ -408,7 +502,7 @@ static int openat(struct process *p, uint32_t dirfd, uint32_t address, uint32_t 
     const char *name = named_pipe_path(path);
     if (name)
         return open_named_pipe(p, name, flags);
-    struct vfs_path route = vfs_resolve(path, p->cwd_volume, true);
+    struct vfs_path route = native_path(path, p->cwd_volume);
     if (!vfs_select(route.volume))
         return -ENODEV;
     uint32_t number;
@@ -424,6 +518,20 @@ static int openat(struct process *p, uint32_t dirfd, uint32_t address, uint32_t 
             number = node(name);
             if (!number)
                 return -ENOENT;
+            if (number >= PHYSICAL_DISK_NODE) {
+                if (flags & (O_CREAT | O_TRUNC | O_APPEND))
+                    return -EINVAL;
+                if (flags & 3) {
+                    if (!vfs_disk_writable(number - PHYSICAL_DISK_NODE))
+                        return -EACCES;
+                    for (unsigned i = 0; i < FILE_COUNT; ++i) {
+                        const struct file *other = &runtime->files[i];
+                        if (other->refs && other->volume == VFS_DEV && other->inode == number &&
+                            (other->flags & 3))
+                            return -EBUSY;
+                    }
+                }
+            }
             if (number == MOUSE_NODE && (flags & 3))
                 return -EACCES;
             if ((flags & (O_EXCL | O_CREAT)) == (O_EXCL | O_CREAT))
@@ -513,6 +621,9 @@ static int io_read(struct process *p, uint32_t number, uint32_t address, uint32_
         file->position += count;
         return count;
     }
+    const struct block_device *disk = physical_disk(file);
+    if (disk)
+        return disk_io(file, disk, target, 0, size);
     if (file->volume == VFS_DEV && file->inode != 3) {
         if (file->inode == MOUSE_NODE) {
             if (size < 3)
@@ -534,7 +645,7 @@ static int io_read(struct process *p, uint32_t number, uint32_t address, uint32_
         if (!c || (runtime->desktop_server && (!p->desktop_member || c == 27)))
             return file->flags & O_NONBLOCK ? -EAGAIN : BLOCKED;
         runtime->key = 0;
-        *target = c == '\r' ? '\n' : c;
+        *target = c == '\r' && (read32(runtime->console_mode) & 0x100) ? '\n' : c;
         return 1;
     }
     vfs_select(file->volume);
@@ -559,6 +670,62 @@ static int io_read(struct process *p, uint32_t number, uint32_t address, uint32_
         file->position += bytes;
     }
     return done;
+}
+
+static void console_dimensions(unsigned *rows, unsigned *cols)
+{
+    const struct native_fb *fb = native_framebuffer();
+    *rows = fb ? fb->height / 16 : 25;
+    *cols = fb ? fb->width / 8 : 80;
+}
+
+static void console_output(unsigned ch)
+{
+    if (runtime->console_escape == 1) {
+        runtime->console_escape = ch == '[' ? 2 : 0;
+        runtime->console_row = runtime->console_col = 0;
+        if (runtime->console_escape)
+            return;
+    } else if (runtime->console_escape) {
+        if (ch >= '0' && ch <= '9') {
+            uint16_t *value = runtime->console_escape == 2 ?
+                &runtime->console_row : &runtime->console_col;
+            if (*value < 1000)
+                *value = *value * 10 + ch - '0';
+            return;
+        }
+        if (ch == ';' && runtime->console_escape == 2) {
+            runtime->console_escape = 3;
+            return;
+        }
+        unsigned row = runtime->console_row, col = runtime->console_col;
+        runtime->console_escape = 0;
+        switch (ch) {
+        case 'H': {
+            unsigned rows, cols;
+            console_dimensions(&rows, &cols);
+            if (row <= rows && col <= cols)
+                platform_cursor(row ? row - 1 : 0, col ? col - 1 : 0);
+            break;
+        }
+        case 'J':
+            if (row == 2)
+                platform_clear();
+            break;
+        case 'K': platform_erase_line(); break;
+        case 'm': runtime->console_reverse = row == 7 || row == 1; break;
+        }
+        return;
+    }
+    if (ch == 27) {
+        runtime->console_escape = 1;
+        return;
+    }
+    if (ch == '\n' && !runtime->console_cr &&
+        (read32(runtime->console_mode + 4) & 5) == 5)
+        platform_putc('\r');
+    platform_putc(ch | (runtime->console_reverse ? PLATFORM_REVERSE : 0));
+    runtime->console_cr = ch == '\r';
 }
 
 static int io_write(struct process *p, uint32_t number, uint32_t address, uint32_t size)
@@ -590,17 +757,15 @@ static int io_write(struct process *p, uint32_t number, uint32_t address, uint32
             runtime->tmp_size = file->position;
         return size;
     }
+    const struct block_device *disk = physical_disk(file);
+    if (disk)
+        return disk_io(file, disk, 0, source, size);
     if (file->volume == VFS_DEV) {
         if (file->inode == 4)
             return -EINVAL;
         if (file->inode == 3) {
-            for (unsigned i = 0; i < size; ++i) {
-                unsigned ch = source[i];
-                if (ch == '\n' && !runtime->console_cr)
-                    platform_putc('\r');
-                platform_putc(ch);
-                runtime->console_cr = ch == '\r';
-            }
+            for (unsigned i = 0; i < size; ++i)
+                console_output(source[i]);
         }
         return size;
     }
@@ -633,16 +798,19 @@ static int seek(struct process *p, const struct native_frame *r)
     struct file *file = fd(p, r->ebx);
     if (!file)
         return -EBADF;
-    if (file->volume == VFS_DEV || file->volume == VFS_PIPE || file->volume == VFS_SOCKET)
+    const struct block_device *disk = physical_disk(file);
+    if ((!disk && file->volume == VFS_DEV) || file->volume == VFS_PIPE || file->volume == VFS_SOCKET)
         return -ESPIPE;
     uint8_t *result = user(p, r->esi, 8, true);
     if (!result)
         return -EFAULT;
-    uint32_t origin = 0;
+    uint64_t origin = 0;
     if (r->edi == 1) {
         origin = file->position;
     } else if (r->edi == 2) {
-        if (file->volume == VFS_TMP) {
+        if (disk) {
+            origin = (uint64_t)disk->sectors * BLOCK_SECTOR_BYTES;
+        } else if (file->volume == VFS_TMP) {
             origin = runtime->tmp_size;
         } else {
             vfs_select(file->volume);
@@ -654,35 +822,62 @@ static int seek(struct process *p, const struct native_frame *r)
     } else if (r->edi != 0) {
         return -EINVAL;
     }
-    uint32_t target = origin + r->edx;
-    if (r->ecx + (target < origin) != 0)
+    uint64_t target = origin + ((uint64_t)r->ecx << 32 | r->edx);
+    if (target > (disk ? INT64_MAX : UINT32_MAX))
         return -EINVAL;
     file->position = target;
     write32(result, target);
-    write32(result + 4, 0);
+    write32(result + 4, target >> 32);
     return 0;
 }
 
-static void map(struct process *p, unsigned page)
+static unsigned page_after_brk(const struct process *p)
 {
-    uint8_t *bytes = p->space.image + page * NATIVE_PAGE;
-    for (unsigned i = 0; i < NATIVE_PAGE; ++i)
-        bytes[i] = 0;
-    native_page(&p->space, page, 3);
+    return (p->brk - p->space.base + NATIVE_PAGE - 1) / NATIVE_PAGE;
+}
+
+static void map(struct process *p, unsigned page, unsigned permissions)
+{
+    zero(p->space.image + page * NATIVE_PAGE, NATIVE_PAGE);
+    native_page(&p->space, page, permissions);
 }
 
 static uint32_t set_brk(struct process *p, uint32_t requested)
 {
-    if (requested < p->heap_start || requested > p->mmap_start)
+    if (requested < p->heap_start || requested > p->mmap_end)
         return p->brk;
-    unsigned old = (p->brk - p->space.base + NATIVE_PAGE - 1) / NATIVE_PAGE;
+    unsigned old = page_after_brk(p);
     unsigned next = (requested - p->space.base + NATIVE_PAGE - 1) / NATIVE_PAGE;
+    for (unsigned page = old; page < next; ++page)
+        if (p->space.access[page])
+            return p->brk;
     while (old < next)
-        map(p, old++);
+        map(p, old++, 3);
     while (old > next)
         native_page(&p->space, --old, 0);
     p->brk = requested;
     return requested;
+}
+
+static unsigned page_permissions(unsigned prot)
+{
+    return prot ? 1 | (prot & 2) : NATIVE_RESERVED;
+}
+
+static int protect_pages(struct process *p, uint32_t address, unsigned length, unsigned prot)
+{
+    if (address < p->space.base || address % NATIVE_PAGE ||
+        address >= p->space.base + p->space.size ||
+        length > p->space.base + p->space.size - address || (prot & ~3u))
+        return -EINVAL;
+    unsigned first = (address - p->space.base) / NATIVE_PAGE;
+    unsigned count = (length + NATIVE_PAGE - 1) / NATIVE_PAGE;
+    for (unsigned i = 0; i < count; ++i)
+        if (!p->space.access[first + i])
+            return -ENOMEM;
+    for (unsigned i = 0; i < count; ++i)
+        native_page(&p->space, first + i, page_permissions(prot));
+    return 0;
 }
 
 static int mmap2(struct process *p, const struct native_frame *r)
@@ -701,19 +896,27 @@ static int mmap2(struct process *p, const struct native_frame *r)
         p->space.fb_access = r->edx | (r->ebp ? NATIVE_FB_SHADOW : 0);
         return p->space.base + p->space.capacity;
     }
-    if (r->ebx || !r->ecx || r->ecx > p->mmap_end - p->mmap_start || r->edx != 3 ||
-        r->esi != 0x22 || r->edi != UINT32_MAX || r->ebp)
+    if (!r->ecx || r->ecx > p->space.size || (r->edx & ~3u) ||
+        r->edi != UINT32_MAX || r->ebp)
+        return -EINVAL;
+    /* musl installs a PROT_NONE guard inside the area reserved by brk. */
+    if (r->esi == 0x32 && !r->edx && r->ebx >= p->heap_start &&
+        r->ebx < p->brk && r->ecx <= p->brk - r->ebx) {
+        int error = protect_pages(p, r->ebx, r->ecx, 0);
+        return error ? error : (int)r->ebx;
+    }
+    if (r->ebx || r->esi != 0x22)
         return -EINVAL;
     unsigned count = (r->ecx + NATIVE_PAGE - 1) / NATIVE_PAGE;
-    unsigned first = (p->mmap_start - p->space.base) / NATIVE_PAGE;
+    unsigned first = page_after_brk(p);
     unsigned end = (p->mmap_end - p->space.base) / NATIVE_PAGE;
-    for (unsigned slot = first; slot + count <= end; ++slot) {
-        unsigned free = 0;
-        while (free < count && !p->space.access[slot + free])
-            ++free;
+    unsigned free = 0;
+    for (unsigned slot = end; slot > first;) {
+        --slot;
+        free = p->space.access[slot] ? 0 : free + 1;
         if (free == count) {
             for (unsigned i = 0; i < count; ++i)
-                map(p, slot + i);
+                map(p, slot + i, page_permissions(r->edx));
             return p->space.base + slot * NATIVE_PAGE;
         }
     }
@@ -745,7 +948,11 @@ static int path_info(struct process *p, struct vfs_path route, struct ext2_inode
     if (route.volume == VFS_DEV && node(name)) {
         info->kind = 0020000;
         info->number = node(name);
-        info->mode = info->number == MOUSE_NODE ? 0020444 : 0020666;
+        if (info->number >= PHYSICAL_DISK_NODE)
+            info->kind = 0060000;
+        info->mode = info->kind | (info->number == MOUSE_NODE ||
+            (info->kind == 0060000 && !vfs_disk_writable(info->number - PHYSICAL_DISK_NODE))
+            ? 0444 : 0666);
         return 0;
     }
     return -ENOENT;
@@ -818,6 +1025,8 @@ static int store_stat(struct process *p, uint32_t address, enum volume volume,
     write32(result + 12, info->number);
     write32(result + 16, info->mode);
     write32(result + 20, info->kind == EXT2_DIRECTORY ? 2 : 1);
+    if (info->kind == 0060000)
+        write32(result + 32, 0xf000 | (info->number - PHYSICAL_DISK_NODE));
     write32(result + 44, info->size);
     write32(result + 52, 1024);
     write32(result + 56, (info->size + 511) / 512);
@@ -953,7 +1162,7 @@ static int by_path(struct process *p, struct native_frame *r)
     int error = copy_path(p, at ? r->ecx : r->ebx, name);
     if (error)
         return error;
-    struct vfs_path route = vfs_resolve(name, p->cwd_volume, true);
+    struct vfs_path route = native_path(name, p->cwd_volume);
     struct ext2_inode info;
     error = path_info(p, route, &info);
     if (error)
@@ -1056,9 +1265,10 @@ static int file_control(struct process *p, const struct native_frame *r)
     }
 }
 
-static int exec_image(struct process *p, const char *path, uint32_t argv, uint32_t envp)
+static int exec_image(struct process *p, const char *path, uint32_t argv, uint32_t envp,
+                      const char *const *arguments)
 {
-    struct vfs_path route = vfs_resolve(path, p->cwd_volume, true);
+    struct vfs_path route = native_path(path, p->cwd_volume);
     struct ext2_inode info;
     int error = path_info(p, route, &info);
     if (error)
@@ -1070,6 +1280,13 @@ static int exec_image(struct process *p, const char *path, uint32_t argv, uint32
     uint32_t args[10], env[8];
     unsigned argc, envc;
     error = exec_vector(p, &stack, argv, path, args, &argc);
+    if (!error && arguments) {
+        while (*arguments) {
+            if (argc >= 8 || !add_exec_string(&stack, *arguments++, &args[argc]))
+                return -EINVAL;
+            ++argc;
+        }
+    }
     if (!error)
         error = exec_vector(p, &stack, envp, "PATH=/bin", env, &envc);
     if (error)
@@ -1157,8 +1374,6 @@ static int exec_image(struct process *p, const char *path, uint32_t argv, uint32
     space->fb_access = 0;
     p->brk = p->heap_start = elf.heap_start;
     p->mmap_end = elf.stack_bottom;
-    unsigned pages = (p->mmap_end - p->heap_start) / NATIVE_PAGE;
-    p->mmap_start = p->heap_start + ((pages + 1) / 2) * NATIVE_PAGE;
     p->tid_address = 0;
     p->tls_set = false;
     p->in_signal = false;
@@ -1699,24 +1914,100 @@ static int console_ioctl(struct process *p, const struct native_frame *r)
         if (!out)
             return -EFAULT;
         const struct native_fb *fb = native_framebuffer();
-        write16(out, fb ? fb->height / 16 : 25);
-        write16(out + 2, fb ? fb->width / 8 : 80);
+        unsigned rows, cols;
+        console_dimensions(&rows, &cols);
+        write16(out, rows);
+        write16(out + 2, cols);
         write16(out + 4, fb ? fb->width : 0);
         write16(out + 6, fb ? fb->height : 0);
         return 0;
     }
-    if (r->ecx == 0x5401) { /* TCGETS, Linux i386 kernel termios */
-        uint8_t *out = user(p, r->edx, 36, true);
-        if (!out)
+    /* i386 kernel termios. The native console already delivers individual keys. */
+    if (r->ecx >= 0x5401 && r->ecx <= 0x5404) {
+        bool get = r->ecx == 0x5401;
+        uint8_t *mode = user(p, r->edx, sizeof(runtime->console_mode), get);
+        if (!mode)
             return -EFAULT;
-        zero(out, 36);
-        write32(out, 0x100); /* ICRNL */
-        write32(out + 4, 5); /* OPOST | ONLCR */
-        write32(out + 8, 0x30); /* CS8 */
-        out[23] = 1; /* c_cc[VMIN] */
+        if (get)
+            copy(mode, runtime->console_mode, sizeof(runtime->console_mode));
+        else
+            copy(runtime->console_mode, mode, sizeof(runtime->console_mode));
         return 0;
     }
     return -ENOTTY;
+}
+
+static int disk_ioctl(struct process *p, const struct native_frame *r,
+                      const struct block_device *disk)
+{
+    unsigned size;
+    uint64_t value;
+    switch (r->ecx) {
+    case 0x7405c: /* IOCTL_DISK_GET_LENGTH_INFO */
+    case 0x80041272: /* BLKGETSIZE64 uses sizeof(size_t) in its request code. */
+        size = 8;
+        value = (uint64_t)disk->sectors * BLOCK_SECTOR_BYTES;
+        break;
+    case 0x1260: /* BLKGETSIZE */
+        size = 4;
+        value = disk->sectors;
+        break;
+    case 0x1268: /* BLKSSZGET */
+    case 0x127b: /* BLKPBSZGET */
+        size = 4;
+        value = BLOCK_SECTOR_BYTES;
+        break;
+    default:
+        return -ENOTTY;
+    }
+    uint8_t *out = user(p, r->edx, size, true);
+    if (!out)
+        return -EFAULT;
+    write32(out, value);
+    if (size == 8)
+        write32(out + 4, value >> 32);
+    return 0;
+}
+
+static int lock_file(struct process *p, unsigned number, unsigned operation)
+{
+    struct file *file = fd(p, number);
+    if (!file)
+        return -EBADF;
+    if (!physical_disk(file) && !vfs_ext2(file->volume))
+        return -EINVAL;
+    unsigned mode = operation & ~4u; /* LOCK_NB */
+    unsigned locks = FILE_LOCK_SHARED | FILE_LOCK_EXCLUSIVE;
+    if (mode == 8) { /* LOCK_UN */
+        file->flags &= ~locks;
+        return 0;
+    }
+    if (mode != 1 && mode != 2)
+        return -EINVAL;
+    unsigned wanted = mode == 1 ? FILE_LOCK_SHARED : FILE_LOCK_EXCLUSIVE;
+    unsigned conflicts = mode == 1 ? FILE_LOCK_EXCLUSIVE : locks;
+    for (unsigned i = 0; i < FILE_COUNT; ++i) {
+        const struct file *other = &runtime->files[i];
+        if (other != file && other->refs && other->volume == file->volume &&
+            other->inode == file->inode && (other->flags & conflicts)) {
+            if (!(operation & 4))
+                file->flags &= ~locks;
+            return operation & 4 ? -EAGAIN : BLOCKED;
+        }
+    }
+    file->flags = (file->flags & ~locks) | wanted;
+    return 0;
+}
+
+static int flush_file(struct process *p, unsigned number)
+{
+    const struct file *file = fd(p, number);
+    if (!file)
+        return -EBADF;
+    const struct block_device *disk = physical_disk(file);
+    if (disk)
+        return !(file->flags & 3) || block_flush(disk) ? 0 : -EIO;
+    return vfs_ext2(file->volume) || file->volume == VFS_TMP ? 0 : -EINVAL;
 }
 
 static int device_ioctl(struct process *p, const struct native_frame *r)
@@ -1724,6 +2015,9 @@ static int device_ioctl(struct process *p, const struct native_frame *r)
     struct file *file = fd(p, r->ebx);
     if (!file)
         return -EBADF;
+    const struct block_device *disk = physical_disk(file);
+    if (disk)
+        return disk_ioctl(p, r, disk);
     if (file->volume == VFS_DEV && file->inode == 3)
         return console_ioctl(p, r);
     const struct native_fb *fb = native_framebuffer();
@@ -1885,7 +2179,7 @@ static int syscall(struct process *p)
         int error = copy_path(p, r->ebx, path);
         if (error)
             return error;
-        return exec_image(p, path, r->ecx, r->edx);
+        return exec_image(p, path, r->ecx, r->edx, 0);
     }
     case 12: case 195: case 196: case 300: return by_path(p, r);
     case 37: return signal_send(p, r->ebx, r->ecx);
@@ -1931,7 +2225,7 @@ static int syscall(struct process *p)
             p->space.fb_access = 0;
             return 0;
         }
-        if (address < p->mmap_start || address >= p->mmap_end || address % NATIVE_PAGE ||
+        if (address < p->space.base + page_after_brk(p) * NATIVE_PAGE || address >= p->mmap_end || address % NATIVE_PAGE ||
             !length || length > p->mmap_end - address)
             return -EINVAL;
         for (unsigned off = 0; off < length; off += NATIVE_PAGE)
@@ -1944,8 +2238,11 @@ static int syscall(struct process *p)
         uint32_t args[] = {r->ebx, r->ecx, r->edx, r->esi};
         return local_socket_call(p, op, args);
     }
+    case 125: return protect_pages(p, r->ebx, r->ecx, r->edx);
+    case 118: case 148: return flush_file(p, r->ebx);
     case 140: return seek(p, r);
     case 142: return select_files(p, r);
+    case 143: return lock_file(p, r->ebx, r->ecx);
     case 168: return poll_files(p, r);
     case 162: case 267: case 407: return sleep_task(p, r);
     case 78: case 265: case 403: return clock_time(p, r);
@@ -1986,6 +2283,10 @@ static int syscall(struct process *p)
         info.kind = volume == VFS_TMP ? EXT2_REGULAR : (volume == VFS_PIPE ? 0010000 : volume == VFS_SOCKET ? 0140000 : 0020000);
         info.mode = info.kind | (volume == VFS_TMP ? 0644 :
                                  volume == VFS_DEV && info.number == MOUSE_NODE ? 0444 : 0666);
+        if (physical_disk(file)) {
+            info.kind = 0060000;
+            info.mode = info.kind | (vfs_disk_writable(info.number - PHYSICAL_DISK_NODE) ? 0666 : 0444);
+        }
         info.size = volume == VFS_TMP ? runtime->tmp_size : 0;
         return store_stat(p, r->ecx, volume, &info);
     }
@@ -2059,7 +2360,7 @@ static int desktop_task(struct process *parent, const char *path, bool server,
         }
     }
     native_space_init(&child->space, slot, server);
-    int error = exec_image(child, path, 0, 0);
+    int error = exec_image(child, path, 0, 0, 0);
     if (error) {
         for (unsigned i = 0; i < 3; ++i)
             close_fd(child, i);
@@ -2138,7 +2439,7 @@ static void stop_desktop(int result)
 }
 
 static void native_session(uint32_t directory, const char *path, bool quiet, bool desktop,
-                           const char *desktop_app, bool init)
+                           const char *desktop_app, bool init, const char *const *arguments)
 {
     runtime = native_init();
     if (!runtime) {
@@ -2147,6 +2448,10 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
         return;
     }
     zero(runtime, sizeof(*runtime));
+    write32(runtime->console_mode, 0x100); /* ICRNL */
+    write32(runtime->console_mode + 4, 5); /* OPOST | ONLCR */
+    write32(runtime->console_mode + 8, 0x30); /* CS8 */
+    runtime->console_mode[23] = 1; /* VMIN */
     runtime->init = init;
     runtime->ui_scale = DDOS_SCALE_DEFAULT;
     copy((uint8_t *)runtime->ui_font, (const uint8_t *)DDOS_DEFAULT_FONT, sizeof(DDOS_DEFAULT_FONT));
@@ -2169,7 +2474,7 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
         initial->files[i] = i + 1;
     }
     native_space_init(&initial->space, 0, desktop);
-    int status = exec_image(initial, path, 0, 0);
+    int status = exec_image(initial, path, 0, 0, arguments);
     if (desktop) {
         initial->desktop_member = true;
         runtime->desktop_server = initial;
@@ -2177,7 +2482,7 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
     }
     if (desktop && !desktop_app && status == -ENOENT) {
         path = "/bin/nanowm";
-        status = exec_image(initial, path, 0, 0);
+        status = exec_image(initial, path, 0, 0, arguments);
     }
     if (status) {
         if (!quiet || (status != -ENOENT && status != -ENODEV)) {
@@ -2275,7 +2580,13 @@ static void native_session(uint32_t directory, const char *path, bool quiet, boo
 
 void native_start(uint32_t directory, const char *path, bool quiet)
 {
-    native_session(directory, path, quiet, false, 0, false);
+    native_session(directory, path, quiet, false, 0, false, 0);
+    native_clock_stop();
+}
+
+void native_start_args(uint32_t directory, const char *path, const char *const *arguments)
+{
+    native_session(directory, path, false, false, 0, false, arguments);
     native_clock_stop();
 }
 
@@ -2286,7 +2597,7 @@ void native_init_session(void)
         print("Runit requires BusyBox /bin/sh on B:\r\n");
         return;
     }
-    native_session(EXT2_ROOT, "/bin/runit", false, false, 0, true);
+    native_session(EXT2_ROOT, "/bin/runit", false, false, 0, true, 0);
     native_clock_stop();
 }
 
@@ -2297,7 +2608,7 @@ void native_desktop(uint32_t directory, const char *app)
         return;
     }
     print("Starting NanoWM. Press Esc to return to DDOS.\r\n");
-    native_session(directory, "/bin/nano-X", false, true, app, false);
+    native_session(directory, "/bin/nano-X", false, true, app, false, 0);
     native_clock_stop();
     platform_clear();
 }

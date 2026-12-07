@@ -8,8 +8,9 @@ enum { BLOCK_SECTOR_BYTES = 512 };
 struct block_device {
     uint32_t sectors;
     unsigned unit;
-    bool (*read_sector)(unsigned, uint32_t, void *);
-    bool (*write_sector)(unsigned, uint32_t, const void *);
+    unsigned batch_sectors;
+    bool (*read_sectors)(unsigned, uint32_t, unsigned, void *);
+    bool (*write_sectors)(unsigned, uint32_t, unsigned, const void *);
     bool (*flush)(unsigned);
 };
 

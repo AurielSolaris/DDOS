@@ -3,7 +3,7 @@ ENTRY(_start)
 SECTIONS
 {
     . = 0;
-    .text : { *(.entry) *(EXCLUDE_FILE (*ext2-read.o *ext2-write.o *ehci.o *usb-storage.o *native-clock.o) .text .text.*) }
+    .text : { *(.entry) *(EXCLUDE_FILE (*ext2-read.o *ext2-write.o *ehci.o *usb-storage.o *native-clock.o *native.o) .text .text.*) }
     .domain_bridge ALIGN(0x1000) : {
         __domain_bridge_start = .;
         *(.domain_bridge)
@@ -14,7 +14,7 @@ SECTIONS
            "domain bridge and metadata exceed one page")
     /* Keep all other read-only data out of the domain bridge page. */
     .rodata ALIGN(0x1000) : {
-        *(EXCLUDE_FILE (*ext2-read.o *ext2-write.o *ehci.o *usb-storage.o *native-clock.o) .rodata .rodata.*)
+        *(EXCLUDE_FILE (*ext2-read.o *ext2-write.o *ehci.o *usb-storage.o *native-clock.o *native.o) .rodata .rodata.*)
     }
     .data : { *(.data .data.*) }
     .bss : {
@@ -33,6 +33,7 @@ SECTIONS
         *ehci.o(.text .text.* .rodata .rodata.*)
         *usb-storage.o(.text .text.* .rodata .rodata.*)
         *native-clock.o(.text .text.* .rodata .rodata.*)
+        *native.o(.text .text.* .rodata .rodata.*)
     }
     ASSERT(. <= 0x1e000, "extended code exceeds reserved kernel space")
     /* Shared firmware layout, above the BIOS DOS arena and diagnostic pages. */

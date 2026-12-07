@@ -133,7 +133,7 @@ bool ext2_mount(const struct block_device *device)
     if ((ext2_volume.inodes - 1) / ext2_volume.inodes_per_group >= groups)
         return false;
     ext2_volume.groups = groups;
-    bool writable = device->write_sector && device->flush && revision == 1 && writable_layout(metadata);
+    bool writable = device->write_sectors && device->flush && revision == 1 && writable_layout(metadata);
     struct ext2_inode root;
     if (!ext2_get_inode(EXT2_ROOT, &root) || root.kind != EXT2_DIRECTORY ||
         !root.size || root.size % ext2_volume.block_size)

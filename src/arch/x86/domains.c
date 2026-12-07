@@ -78,9 +78,10 @@ void x86_domains_configure(uint32_t kernel_base, uint32_t arena_offset, uint32_t
     memory = (struct domain_memory *)(uintptr_t)arena_offset;
 }
 
-void x86_native_configure(uint32_t arena_offset)
+void x86_native_configure(uint32_t arena_offset, uint32_t bytes)
 {
-    native_memory = (uint8_t *)(uintptr_t)arena_offset;
+    if (bytes >= DDOS_X86_NATIVE_PAGES * PAGE)
+        native_memory = (uint8_t *)(uintptr_t)arena_offset;
 }
 
 uint32_t x86_physical_address(const void *offset)
@@ -354,7 +355,7 @@ uint32_t native_step(struct native_space *app)
                tls_flags == 0xc0 ? app->tls_limit >> 12 : app->tls_limit, 0xd3, tls_flags);
     unsigned image_pages = app->capacity / PAGE;
     for (unsigned slot = 0; slot < image_pages; ++slot) {
-        unsigned access = app->access[slot];
+        unsigned access = app->access[slot] & (PRESENT | WRITABLE);
         memory->domain_tables[1][slot] = access ? x86_physical_address(app->image + slot * PAGE) | access : 0;
     }
     uint32_t fb_base = framebuffer.physical;

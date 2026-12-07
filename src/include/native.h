@@ -5,7 +5,8 @@
 #include <stdint.h>
 
 enum {
-    NATIVE_PAGE = 4096, NATIVE_PAGES = 256, NATIVE_MAX_PAGES = 512,
+    NATIVE_PAGE = 4096, NATIVE_PAGES = 384, NATIVE_MAX_PAGES = 512,
+    NATIVE_RESERVED = 4, /* Allocated anonymous page with PROT_NONE. */
     NATIVE_FB_MAX = 8 * 1024 * 1024, NATIVE_FB_SHADOW = 4,
     NATIVE_TRAP = 0x40000000, NATIVE_TIMER = 0x40000001,
 };
@@ -53,5 +54,6 @@ uint32_t native_epoch(void);
 void native_desktop(uint32_t directory, const char *app);
 void native_init_session(void);
 void native_start(uint32_t directory, const char *path, bool quiet);
+void native_start_args(uint32_t directory, const char *path, const char *const *arguments);
 
 #endif

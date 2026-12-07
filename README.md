@@ -303,7 +303,7 @@ Build your own small program with `python build.py --app path/to/app.c`
 and include `<ddos.h>`. The build links it with the startup code and
 minimal C library in `user/` and installs it at `B:/bin/ddosapp`.
 
-Native `INT 80h` uses the Linux i386 syscall numbers and register order.
+The native ELF compatibility gate at `INT 80h` accepts Linux i386 syscall numbers and register order.
 `EAX` carries the number or result. Arguments are in `EBX`, `ECX`,
 `EDX`, `ESI`, `EDI`, and `EBP`. Errors are negative errno values.
 The C library covers file I/O, vector reads and writes, seek, heap and anonymous
@@ -313,8 +313,8 @@ memory mapping, TLS setup, and basic memory and string routines.
 | --- | --- |
 | Processes | `fork`, `execve`, `wait4` for a child PID or any child, `exit`, `exit_group`, PID and parent lookup |
 | Signals | Standard signals with `rt_sigaction`, `rt_sigprocmask`, legacy `sigreturn`, and `kill`. Supports simple handlers and SIGCHLD delivery. |
-| Memory and TLS | `brk`, `mmap2`, `munmap`, `set_thread_area`, and `set_tid_address` |
-| Files and descriptors | `open`, `openat`, `read`, `readv`, `write`, `writev`, `close`, `dup`, `dup2`, `_llseek`, `stat64` family, `chdir`, `mkdir(at)`, `getdents64`, `unlink(at)`, `rmdir`, and `rename(at/at2)`. Path syscalls with a directory descriptor accept `AT_FDCWD`. Open entries and active working directories return `EBUSY` on deletion. Renames preserve existing destination files and return `EXDEV` across volumes. |
+| Memory and TLS | `brk`, `mmap2`, `mprotect`, `munmap`, `set_thread_area`, and `set_tid_address` |
+| Files and descriptors | `open`, `openat`, `read`, `readv`, `write`, `writev`, `close`, `dup`, `dup2`, `_llseek`, `stat64` family, `chdir`, `mkdir(at)`, `getdents64`, `unlink(at)`, `rmdir`, `rename(at/at2)`, advisory `flock`, and file flush through `fsync` and `fdatasync`. Path syscalls with a directory descriptor accept `AT_FDCWD`. Open entries and active working directories return `EBUSY` on deletion. Renames preserve existing destination files and return `EXDEV` across volumes. |
 | IPC and timing | `pipe`, `pipe2`, `poll`, `_newselect`, relative `nanosleep`, and monotonic or RTC-backed `clock_gettime`. `fcntl` supports descriptor duplication, nonblocking I/O, append, and close-on-exec. |
 
 The scheduler runs up to 24 Ring 2 processes. A PIT interrupt preempts
@@ -323,7 +323,7 @@ FPU state, and TLS. Forked descriptors share offsets and status flags.
 System calls remain non-preemptible in Ring 0. Blocking pipe and console
 I/O and timer waits yield to other tasks. File writes may return a
 partial count so the kernel can schedule other tasks between chunks.
-BIOS requires about 28 MiB of contiguous extended memory for the native
+BIOS requires about 40 MiB of contiguous extended memory for the native
 task images, executable staging, and runtime metadata.
 
 `set_thread_area` supplies one DPL-2 data descriptor. The DDOS C library
@@ -332,7 +332,7 @@ and the locally built musl archive load it with selector RPL 2.
 The native loader reads static i386 ELF32 executables directly from ext2.
 It maps multiple PT_LOAD segments at their linked addresses, zeros BSS,
 leaves gaps unmapped, and passes argv, environment, and the program-header
-metadata in the auxiliary vector. Apps have 1 MiB image windows
+metadata in the auxiliary vector. Apps have 1.5 MiB image windows
 including stack and heap. The desktop server has a 2 MiB image window
 for its rendering and font engine. The original DDOS link layout retains its
 compact memory layout. The bundled musl programs target i686 with SSE2.
@@ -353,6 +353,45 @@ existing local socket protocol. Named pipes and sockets expose distinct
 interfaces, similar to the split in Wine.
 [Wine named pipes](https://github.com/wine-mirror/wine/blob/master/server/named_pipe.c) and
 [Wine sockets](https://github.com/wine-mirror/wine/blob/master/server/sock.c).
+
+### cfdisk
+
+`sh tools/build-cfdisk.sh` builds util-linux cfdisk and ncurses against the
+i686 musl sysroot from `tools/build-musl.sh`. The build verifies pinned
+upstream release archives and needs `curl`, `patch`, and the host ncurses
+tools `tic` and `infocmp`. Run `python build.py` to install the resulting
+`build/cfdisk` in `B:/bin`, or use `--cfdisk FILE` to supply a static i386
+build.
+
+Run cfdisk from the DDOS prompt on BIOS or UEFI. Supply a disk explicitly.
+
+```text
+CFDISK -r \\.\PhysicalDrive0
+CFDISK \\.\PhysicalDrive2
+CFDISK D:/disk.img
+```
+
+`PhysicalDrive0` addresses the ATA data disk, `PhysicalDrive1` addresses
+the ATA system disk, and `PhysicalDrive2` addresses USB mass storage, such
+as an image attached with `boot.py --usb-image`. The raw disk handles use
+DDOS's block drivers. The Linux i386 compatibility layer translates the
+block requests used by musl and libfdisk. Mounted volumes open read-only.
+cfdisk writes and flushes the table on disk. DDOS currently mounts ext2
+whole-disk volumes and does not mount individual partitions from that table.
+
+The same build installs `auto-part` in `B:/bin`. It creates a GPT with one
+aligned data partition using the available disk space. It refuses mounted
+disks, detected partition tables or filesystem signatures, and nonzero data
+in the sectors reserved for GPT metadata. It creates the partition table
+without formatting the partition.
+
+```text
+auto-part /dev/sdc
+auto-part \\.\PhysicalDrive2
+```
+
+The compatibility names `/dev/sda`, `/dev/sdb`, and `/dev/sdc` map to
+`PhysicalDrive0`, `PhysicalDrive1`, and `PhysicalDrive2`, respectively.
 
 ### BusyBox, runit, and Nano-X
 
