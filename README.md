@@ -32,10 +32,44 @@ uses the host internet connection. For an interactive choice, use
 At the DDOS prompt try `PING -c 3 10.0.2.2`, `PING6 -c 1 fec0::2`,
 `HTTP example.com` or `LUA -e "print(6 * 7)"`. Use `HELP` for shell commands.
 
+[All chapters](#documentation-and-chapters) ·
 [Build features](#choosing-build-features) · [Networking](#networking-in-qemu) ·
 [Ping options](#lua-ping-and-ping6) · [Wi-Fi](#wi-fi-in-qemu) ·
-[Lua](#lua) · [Syscall map](docs/SYSCALL_MAP.md) ·
+[Lua](#lua) · [Syscall map](docs/edos/11-services.md#syscall-map) ·
 [Directory structure](#directory-structure) · [Tests](#qemu-smoke-checks)
+
+## Documentation and chapters
+
+Start at the [documentation home](docs/README.md) or open the [syscall map](docs/edos/11-services.md#syscall-map).
+The left column follows the kernel from startup to interrupt handling. The right column covers the distribution and its programs.
+
+| [EDOS kernel guide](docs/edos/README.md) | [DDOS operating system guide](docs/ddos/README.md) |
+| --- | --- |
+| [01. What runs in EDOS](docs/edos/01-overview.md) | [01. Build your first distribution](docs/ddos/01-build.md) |
+| [02. Building and linking the kernel](docs/edos/02-kernel-build.md) | [02. Boot modes and QEMU](docs/ddos/02-boot.md) |
+| [03. BIOS boot and FAT12](docs/edos/03-bios.md) | [03. Packaging the system and data images](docs/ddos/03-images.md) |
+| [04. UEFI and the graphics handoff](docs/edos/04-uefi.md) | [04. The DDOS command shell](docs/ddos/04-shell.md) |
+| [05. Privilege domains and trap entry](docs/edos/05-domains.md) | [05. Persistent disks and USB](docs/ddos/05-storage.md) |
+| [06. ELF loading and interpreter scripts](docs/edos/06-images.md) | [06. Write a native C program](docs/ddos/06-sdk.md) |
+| [07. Task memory, heap and mappings](docs/edos/07-memory.md) | [07. Musl and the port build system](docs/ddos/07-ports.md) |
+| [08. Sessions, processes and descriptors](docs/edos/08-sessions.md) | [08. BusyBox and runit startup](docs/ddos/08-runit.md) |
+| [09. Scheduling, timers and waits](docs/edos/09-scheduling.md) | [09. Testing the network in layers](docs/ddos/09-network.md) |
+| [10. Signal delivery and interrupted calls](docs/edos/10-signals.md) | [10. Host Wi-Fi integration](docs/ddos/10-wifi.md) |
+| [11. Native services and Linux compatibility](docs/edos/11-services.md) | [11. Lua and bytecode](docs/ddos/11-lua.md) |
+| [12. Handles and device I/O](docs/edos/12-handles.md) | [12. Lua ping and ping6](docs/ddos/12-ping.md) |
+| [13. Pipes and local sockets](docs/edos/13-ipc.md) | [13. HTTP and the Winsock-style SDK](docs/ddos/13-http.md) |
+| [14. Volumes, path resolution and FAT12](docs/edos/14-vfs.md) | [14. DOS binaries and DOSVM](docs/ddos/14-dos.md) |
+| [15. Block devices and ATA PIO](docs/edos/15-block.md) | [15. Disk inspection and authorization](docs/ddos/15-disks.md) |
+| [16. Ext2 lookup and mutation](docs/edos/16-ext2.md) | [16. Nano-X and NanoWM startup](docs/ddos/16-desktop.md) |
+| [17. EHCI and USB mass storage](docs/edos/17-usb.md) | [17. From a draw call to the screen](docs/ddos/17-presentation.md) |
+| [18. Console, keyboard and mouse](docs/edos/18-console.md) | [18. Launcher, shortcuts and input](docs/ddos/18-launcher.md) |
+| [19. Ethernet, ARP and DNS](docs/edos/19-ethernet.md) | [19. Display settings and typography](docs/ddos/19-settings.md) |
+| [20. ICMP and IPv6 neighbor discovery](docs/edos/20-echo.md) | [20. File Manager and Notepad](docs/ddos/20-files.md) |
+| [21. TCP streams and the HTTP client](docs/edos/21-tcp.md) | [21. Calculator, Calendar, Clock and Snake](docs/ddos/21-apps.md) |
+| [22. Framebuffer mapping and presentation](docs/edos/22-graphics.md) | [22. Task Manager and htop](docs/ddos/22-monitoring.md) |
+| [23. Desktop startup and ownership](docs/edos/23-desktop.md) | [23. Wallpaper and glass panels](docs/ddos/23-wallpaper.md) |
+| [24. Disk authorization and doas](docs/edos/24-authorization.md) | [24. Host and guest regression tests](docs/ddos/24-testing.md) |
+| [25. DOS loader and interrupt adapter](docs/edos/25-dos.md) | [25. Ship and verify a new program](docs/ddos/25-packaging.md) |
 
 ## Project website
 
@@ -443,7 +477,7 @@ Dynamic linking and PIE are pending.
 
 [EDOS service identifiers](edos/include/edos/services.h) cover 89 native
 services. The i386 adapter maps 71 Linux numbers to those services. The
-[EDOS syscall map](docs/SYSCALL_MAP.md) lists the native and Linux i386
+[EDOS syscall map](docs/edos/11-services.md#syscall-map) lists the native and Linux i386
 numbers, Windows-style native names, DOS interrupt functions and a
 migration order based on breakage risk.
 
@@ -923,7 +957,10 @@ DDOS/
 │   ├── disk_image.py          Persistent disk creation and inspection
 │   ├── wifi.py                Host profile selection and NetworkManager bridge
 │   └── tests/                 ABI, ports, Wi-Fi, QEMU, Lua and ping checks
-├── docs/SYSCALL_MAP.md        Native IDs, compatibility numbers and migration risk
+├── docs/
+│   ├── edos/                  Kernel chapters and implementation walkthroughs
+│   ├── ddos/                  Distribution, SDK, desktop and program guides
+│   └── README.md              Reading paths and verification commands
 ├── site/                      Website and component documentation
 ├── .ref/                      Local upstream checkouts, generated on demand
 └── build/                     Generated images, binaries, link maps and host settings
@@ -966,7 +1003,7 @@ Run these from the repository root. The last command uses a host Lua
 interpreter with Lua 5.3 or newer. These checks require no internet access.
 
 ```sh
-python -m unittest tools.tests.test_build_features tools.tests.test_wifi
+python -m unittest tools.tests.test_docs tools.tests.test_build_features tools.tests.test_wifi
 python tools/tests/syscall_map.py
 lua tools/tests/ping.lua
 ```

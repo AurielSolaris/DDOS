@@ -1,15 +1,44 @@
-# EDOS syscall map
+# 11. Native services and Linux compatibility
 
-[EDOS service IDs](../edos/include/edos/services.h) define 89 native services.
-The [Linux i386 translation table](../edos/abi/linux_i386/syscalls.c) maps
+The [syscall map](#syscall-map) is the complete number reference. This chapter follows a single write. The executable selects the interface by the value placed in EAX.
+
+| Register | SDK write | Linux i386 write |
+| --- | --- | --- |
+| EAX | `NtWriteFile`, `0x5003` | `4` |
+| EBX | Handle | Descriptor |
+| ECX | User buffer | User buffer |
+| EDX | Byte count | Byte count |
+
+ESI, EDI and EBP carry further arguments when needed. Results return in EAX. Negative values represent errors at the trap boundary. The SDK and musl wrap those values according to their public interfaces.
+
+## Follow the implementation
+
+`EdosServiceNumber` translates numbers below `0x4000` through the i386 table. The gateway handles dedicated services directly and forwards general operations to `NtDispatchService`. Both write forms reach `io_write`. The saved trap number remains available for restart handling.
+
+## Adding a service
+
+Assign a stable unused ID in the public header. Validate each user span before accessing it, including output buffers. Add the handler, update the map and define a Linux translation only when the operation has a supported equivalent. Exit and restart need separate scheduler checks.
+
+```sh
+python tools/tests/syscall_map.py
+```
+
+This verifies dispatch coverage, aliases and documented numbers. Exercise the behavior in a guest too. A correct number can still select code with the wrong argument layout.
+
+## Syscall map
+
+[Native services](#native-services) · [Linux i386 migration order](#linux-i386-compatibility) · [Multiplexed operations](#multiplexed-operations) · [DOS and BIOS](#dos-and-bios-compatibility)
+
+[EDOS service IDs](../../edos/include/edos/services.h) define 89 native services.
+The [Linux i386 translation table](../../edos/abi/linux_i386/syscalls.c) maps
 71 Linux numbers to their native equivalents. The original 15 EDOS IDs and
 their old names remain available. Wi-Fi adds one more service.
 
-The [CRT](../ddos/sdk/crt.asm) exposes `NtCall` and the older `ddos_syscall`
+The [CRT](../../ddos/sdk/crt.asm) exposes `NtCall` and the older `ddos_syscall`
 alias. Pass the service number in EAX and arguments in EBX, ECX, EDX, ESI,
-EDI and EBP through INT 80h. The [gateway](../edos/abi/native/services.c)
+EDI and EBP through INT 80h. The [gateway](../../edos/abi/native/services.c)
 translates low numbers without changing saved EAX. Native callers use
-the Nt identifiers directly. Both paths reach the [same implementations](../edos/abi/native/dispatch.c).
+the Nt identifiers directly. Both paths reach the [same implementations](../../edos/abi/native/dispatch.c).
 The scheduler recognizes both exit and restart conventions. Unknown calls
 return -ENOSYS.
 
@@ -19,7 +48,7 @@ shared record layouts including stat, signals, time and socket addresses.
 This allows existing musl and DOS programs to run unchanged. It does not
 provide Windows binary compatibility.
 
-## Native services
+### Native services
 
 The stage column ranks caller migration risk from low to high. Desktop
 font, renderer and scale operations support both query and update.
@@ -45,7 +74,7 @@ font, renderer and scale operations support both query and update.
 | 4 | 0x4458 | DDOS_DOS_CALL | NtDosInterrupt |
 | 4 | 0x4456 | DDOS_DOAS_EXEC | NtExecuteAuthorizedDiskTool |
 
-## Linux i386 compatibility
+### Linux i386 compatibility
 
 The tables preserve the migration risk order for future changes to wrappers
 and structures. Read across a row to find the Linux number, implementation
@@ -53,7 +82,7 @@ and corresponding native ID. Use the last two columns for new EDOS code.
 The compact IPv4 API uses host-order integers. The general socket services
 below take address structures and also support local IPC.
 
-### 1. Read-only queries
+#### 1. Read-only queries
 
 Check identifiers, time units, missing paths and short output buffers. The current thread ID equals the process ID.
 
@@ -73,7 +102,7 @@ Check identifiers, time units, missing paths and short output buffers. The curre
 | 197 | `fstat64` | `store_stat` | `NtGetFileInformationByHandle` | 0x502e |
 | 300 | `fstatat64` | `by_path` | `NtGetFileAttributesAtA` | 0x503b |
 
-### 2. Paths and file operations
+#### 2. Paths and file operations
 
 Use a disposable volume to check failure cases, offsets and directory enumeration. Preserve AT_FDCWD restrictions, output layouts and the rename flags.
 
@@ -94,7 +123,7 @@ Use a disposable volume to check failure cases, offsets and directory enumeratio
 | 143 | `flock` | `lock_file` | `NtLockFileEx` | 0x5021 |
 | 140 | `_llseek` | `seek` | `NtSetFilePointerEx` | 0x501f |
 
-### 3. Shared handles, devices and waits
+#### 3. Shared handles, devices and waits
 
 Exercise inherited handles, close-on-exec, pipe EOF, the Nano-X local socket, TCP and timeout behavior. Preserve the differing 32-bit and 64-bit time layouts.
 
@@ -119,7 +148,7 @@ Exercise inherited handles, close-on-exec, pipe EOF, the Nano-X local socket, TC
 | 267 | `clock_nanosleep` | `sleep_task` | `NtSleepUntil32` | 0x5037 |
 | 407 | `clock_nanosleep_time64` | `sleep_task` | `NtSleepUntil64` | 0x5046 |
 
-### 4. Core I/O, scheduling and process state
+#### 4. Core I/O, scheduling and process state
 
 Boot the desktop and run pipelines, signal handlers and child waits. The restart path checks numbers 3, 4, 114 and 146 and rewinds INT 80h. Preserve partial transfer counts and negative errors.
 
@@ -142,7 +171,7 @@ Boot the desktop and run pipelines, signal handlers and child waits. The restart
 | 119 | `sigreturn` | `signal_return` | `NtReturnFromSignal` | 0x501d |
 | 114 | `wait4` | `wait_child` | `NtWaitForChildProcess` | 0x501b |
 
-### 5. Loader, memory, TLS and termination
+#### 5. Loader, memory, TLS and termination
 
 Test original binaries and rebuilt SDK programs from cold boot. Preserve TLS slot 11, heap return values, mapping units, child state, disk grants and DOS restrictions. Fork and image replacement are distinct operations. Keep the CRT exit instruction and scheduler exit checks synchronized.
 
@@ -159,7 +188,7 @@ Test original binaries and rebuilt SDK programs from cold boot. Preserve TLS slo
 | 1 | `exit` | `NtIsExit` | `NtExitThread` | 0x5000 |
 | 252 | `exit_group` | `NtIsExit` | `NtExitProcess` | 0x5034 |
 
-## Multiplexed operations
+### Multiplexed operations
 
 Keep these selectors under their parent calls. They occupy separate number spaces.
 
@@ -169,12 +198,12 @@ Keep these selectors under their parent calls. They occupy separate number space
   WSARecv, WSASend and closesocket.
 * Fcntl 55 and 221 share 0 duplicate, 1/2 get/set descriptor flags, 3/4
   get/set file flags and 1030 duplicate with close-on-exec.
-* Ioctl 54 takes its request in ECX. [Device dispatch](../edos/kernel/io/devices.c)
+* Ioctl 54 takes its request in ECX. [Device dispatch](../../edos/kernel/io/devices.c)
   covers console mode 0x5401–0x5404, window size 0x5413, framebuffer
   information 0x4600 and 0x4602, DDOS_FB_PRESENT 0x4644, disk lengths
   0x7405c, 0x80041272 and 0x1260, and sector sizes 0x1268 and 0x127b.
 
-## DOS and BIOS compatibility
+### DOS and BIOS compatibility
 
 Leave the guest interrupt numbers intact. These existing DOS operations
 can share internal helpers after the native migration. Preserve segment
@@ -183,10 +212,18 @@ values except for INT 20h.
 
 | Interrupt | Guest operations | Implementation |
 |---|---|---|
-| 20h | Exit | [DOS VM](../ddos/programs/dosvm.c) |
+| 20h | Exit | [DOS VM](../../ddos/programs/dosvm.c) |
 | 21h | 00 exit, 02 character, 09 string, 30 version, 4C exit with status | DOS VM |
-| 21h | 39 create directory, 3B change directory, 3C create, 3D open, 3E close, 3F read, 40 write, 42 seek, 43 get attributes, 45 duplicate, 46 force duplicate, 5B create new, 68 validate handle for commit | [DOS files](../src/kernel/dos_files.c) |
+| 21h | 39 create directory, 3B change directory, 3C create, 3D open, 3E close, 3F read, 40 write, 42 seek, 43 get attributes, 45 duplicate, 46 force duplicate, 5B create new, 68 validate handle for commit | [DOS files](../../src/kernel/dos_files.c) |
 | 10h and 16h | 0E teletype output and 00 keyboard input respectively | DOS VM |
-| 13h | 00 reset, 02 read, 03 write, 08 geometry, 41 extensions check, 42 extended read, 43 extended write | [Authorized disk service](../edos/abi/dos/services.c) |
+| 13h | 00 reset, 02 read, 03 write, 08 geometry, 41 extensions check, 42 extended read, 43 extended write | [Authorized disk service](../../edos/abi/dos/services.c) |
 
 Run `python tools/tests/syscall_map.py` after dispatcher changes to check coverage.
+
+## Source files
+
+[`edos/include/edos/services.h`](../../edos/include/edos/services.h) · [`edos/abi/native/services.c`](../../edos/abi/native/services.c) · [`edos/abi/native/dispatch.c`](../../edos/abi/native/dispatch.c) · [`edos/abi/linux_i386/syscalls.c`](../../edos/abi/linux_i386/syscalls.c)
+
+---
+
+[← Signal delivery and interrupted calls](10-signals.md) · [EDOS chapters](README.md) · [Handles and device I/O →](12-handles.md)

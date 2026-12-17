@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 
 ROOT = Path(__file__).resolve().parents[2]
-document = (ROOT / "docs/SYSCALL_MAP.md").read_text()
+document = (ROOT / "docs/edos/11-services.md").read_text()
 linux = (ROOT / "edos/abi/linux_i386/syscalls.c").read_text()
 native = (ROOT / "edos/abi/native/services.c").read_text()
 dispatch = (ROOT / "edos/abi/native/dispatch.c").read_text()
