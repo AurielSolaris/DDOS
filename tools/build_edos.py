@@ -45,6 +45,9 @@ KERNEL_COMPONENTS = {
 
 
 NATIVE_COMPONENTS = {
+    "wlan": "src/drivers/wlan.c",
+    "ne2000": "src/drivers/ne2000.c",
+    "net": "edos/kernel/io/net.c",
     "user_memory": "edos/kernel/mm/user_memory.c",
     "image": "edos/kernel/exec/image.c",
     "process": "edos/kernel/task/process.c",
@@ -58,6 +61,7 @@ NATIVE_COMPONENTS = {
     "desktop": "edos/kernel/startup/desktop.c",
     "doas": "edos/kernel/security/doas.c",
     "dos-services": "edos/abi/dos/services.c",
+    "dispatch": "edos/abi/native/dispatch.c",
     "native": "edos/abi/native/services.c",
     "linux_i386": "edos/abi/linux_i386/syscalls.c",
 }

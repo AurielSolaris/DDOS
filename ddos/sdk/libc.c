@@ -1,4 +1,4 @@
-#include "ddos.h"
+#include "winbase.h"
 #include <stdarg.h>
 
 int errno;
@@ -14,23 +14,25 @@ static long checked(long result)
 
 _Noreturn void _exit(int status)
 {
-    ddos_syscall(1, status, 0, 0, 0, 0, 0);
+    NtCall(NtExitThread, status, 0, 0, 0, 0, 0);
     __builtin_trap();
 }
 
 long read(int fd, void *buffer, size_t count)
 {
-    return checked(ddos_syscall(3, fd, (uintptr_t)buffer, count, 0, 0, 0));
+    DWORD done;
+    return ReadFile(fd, buffer, count, &done, 0) ? (long)done : -1;
 }
 
 long write(int fd, const void *buffer, size_t count)
 {
-    return checked(ddos_syscall(4, fd, (uintptr_t)buffer, count, 0, 0, 0));
+    DWORD done;
+    return WriteFile(fd, buffer, count, &done, 0) ? (long)done : -1;
 }
 
 long writev(int fd, const struct iovec *entries, unsigned count)
 {
-    return checked(ddos_syscall(146, fd, (uintptr_t)entries, count, 0, 0, 0));
+    return checked(NtCall(NtWriteFileGather, fd, (uintptr_t)entries, count, 0, 0, 0));
 }
 
 int open(const char *name, int flags, ...)
@@ -42,19 +44,19 @@ int open(const char *name, int flags, ...)
         mode = va_arg(arguments, int);
         va_end(arguments);
     }
-    return checked(ddos_syscall(295, -100, (uintptr_t)name, flags, mode, 0, 0));
+    return checked(NtCall(NtOpenFileAtA, -100, (uintptr_t)name, flags, mode, 0, 0));
 }
 
 int close(int fd)
 {
-    return checked(ddos_syscall(6, fd, 0, 0, 0, 0, 0));
+    return CloseHandle(fd) ? 0 : -1;
 }
 
 int64_t lseek(int fd, int64_t offset, int origin)
 {
     int64_t result;
-    if (checked(ddos_syscall(140, fd, (uint64_t)offset >> 32, (uint32_t)offset,
-                             (uintptr_t)&result, origin, 0)) < 0)
+    if (checked(NtCall(NtSetFilePointerEx, fd, (uint64_t)offset >> 32, (uint32_t)offset,
+                                 (uintptr_t)&result, origin, 0)) < 0)
         return -1;
     return result;
 }
@@ -66,7 +68,7 @@ int ddos_tls(void *base, size_t bytes)
         return -1;
     }
     uint32_t descriptor[] = {11, (uintptr_t)base, bytes - 1, 0x41};
-    if (checked(ddos_syscall(243, (uintptr_t)descriptor, 0, 0, 0, 0, 0)) < 0)
+    if (checked(NtCall(NtSetThreadArea, (uintptr_t)descriptor, 0, 0, 0, 0, 0)) < 0)
         return -1;
     uint16_t selector = (descriptor[0] << 3) | 2;
     __asm__ volatile ("movw %0, %%gs" :: "rm"(selector) : "memory");
@@ -75,9 +77,9 @@ int ddos_tls(void *base, size_t bytes)
 
 void *sbrk(intptr_t increment)
 {
-    uintptr_t previous = ddos_syscall(45, 0, 0, 0, 0, 0, 0);
+    uintptr_t previous = NtCall(NtSetProgramBreak, 0, 0, 0, 0, 0, 0);
     uintptr_t next = previous + (uintptr_t)increment;
-    if (!next || (uintptr_t)ddos_syscall(45, next, 0, 0, 0, 0, 0) != next) {
+    if (!next || (uintptr_t)NtCall(NtSetProgramBreak, next, 0, 0, 0, 0, 0) != next) {
         errno = 12;
         return (void *)-1;
     }
@@ -86,12 +88,12 @@ void *sbrk(intptr_t increment)
 
 void *ddos_map(size_t length)
 {
-    return (void *)(uintptr_t)checked(ddos_syscall(192, 0, length, 3, 0x22, -1, 0));
+    return (void *)(uintptr_t)checked(NtCall(NtMapViewOfFilePages, 0, length, 3, 0x22, -1, 0));
 }
 
 int munmap(void *address, size_t length)
 {
-    return checked(ddos_syscall(91, (uintptr_t)address, length, 0, 0, 0, 0));
+    return checked(NtCall(NtUnmapViewOfFile, (uintptr_t)address, length, 0, 0, 0, 0));
 }
 
 size_t strlen(const char *text)

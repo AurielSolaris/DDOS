@@ -4,6 +4,7 @@
 LICENSE text eol=lf
 *.md text eol=lf
 *.py text eol=lf
+*.lua text eol=lf
 *.c text eol=lf
 *.h text eol=lf
 *.asm text eol=lf

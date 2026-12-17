@@ -14,13 +14,15 @@ _start:
     push eax
     call main
     mov ebx, eax
-    mov eax, 1
+    mov eax, 0x5000 ; NtExitThread
     int 0x80
     ud2
 
 section .text
+global NtCall
 global ddos_syscall
 
+NtCall:
 ddos_syscall:
     push ebp
     push edi

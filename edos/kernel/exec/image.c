@@ -26,7 +26,7 @@ static bool add_exec_string(struct exec_stack *stack, const char *text,
 }
 
 static int exec_vector(struct process *p, struct exec_stack *stack, uint32_t vector,
-                       const char *fallback, uint32_t *list, unsigned *count)
+                       const char *fallback, uint32_t *list, unsigned limit, unsigned *count)
 {
     *count = 0;
     if (!vector) {
@@ -35,14 +35,14 @@ static int exec_vector(struct process *p, struct exec_stack *stack, uint32_t vec
         *count = 1;
         return 0;
     }
-    for (unsigned i = 0; i <= 8; ++i) {
+    for (unsigned i = 0; i <= limit; ++i) {
         const uint8_t *slot = task_user_span(p, vector + i * 4, 4, false);
         if (!slot)
             return -EFAULT;
         uint32_t address = read32(slot);
         if (!address)
             return 0;
-        if (i == 8)
+        if (i == limit)
             return -EINVAL;
         char text[256];
         int result = copy_path(p, address, text);
@@ -67,18 +67,18 @@ int exec_image(struct process *p, const char *path, uint32_t argv, uint32_t envp
         return -EACCES;
     struct exec_stack stack;
     stack.cursor = sizeof(stack.bytes);
-    uint32_t args[10], env[8];
+    uint32_t args[NATIVE_ARG_MAX + 1], env[8];
     unsigned argc, envc;
-    error = exec_vector(p, &stack, argv, path, args, &argc);
+    error = exec_vector(p, &stack, argv, path, args, NATIVE_ARG_MAX, &argc);
     if (!error && arguments) {
         while (*arguments) {
-            if (argc >= 8 || !add_exec_string(&stack, *arguments++, &args[argc]))
+            if (argc >= NATIVE_ARG_MAX || !add_exec_string(&stack, *arguments++, &args[argc]))
                 return -EINVAL;
             ++argc;
         }
     }
     if (!error)
-        error = exec_vector(p, &stack, envp, "PATH=/bin", env, &envc);
+        error = exec_vector(p, &stack, envp, "PATH=/bin", env, 8, &envc);
     if (error)
         return error;
     if (info.kind != EXT2_REGULAR || !info.size)

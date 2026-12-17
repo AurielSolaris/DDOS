@@ -356,6 +356,8 @@ static void help(void)
           "  VER                Show version and CPU mode\r\n"
           "  RUN [path]         Run a native ELF or the C demo\r\n"
           "  CFDISK [options] disk  Edit a physical disk or disk image\r\n"
+          "  WIFI [status|list|connect]    Host Wi-Fi bridge\r\n"
+          "  PING [options] host | HTTP host[:port][/path]  Test networking\r\n"
           "  DOAS {CFDISK|AUTO-PART} disk  Administer an unmounted disk\r\n"
           "  DOS program [tail] Run a COM or MZ EXE in Ring 2\r\n"
           "  HTOP               Monitor native tasks\r\n"
@@ -372,10 +374,10 @@ static void help(void)
 
 static void launch_native(const char *path, char *line, char selected, bool doas)
 {
-    const char *arguments[8];
+    const char *arguments[NATIVE_ARG_MAX];
     unsigned count = 0;
     while (*line) {
-        if (count == 7) {
+        if (count == NATIVE_ARG_MAX - 1) {
             print("Too many arguments\r\n");
             return;
         }
@@ -429,6 +431,11 @@ static void command(char *line)
             native_console_dos(directory_for('D'), program, tail);
         else
             print("Usage: DOS program [tail]\r\n");
+    } else if (equals(line, "WIFI")) {
+        launch_native("B:/bin/wifi", arguments, 'D', false);
+    } else if (equals(line, "PING") || equals(line, "PING6") || equals(line, "HTTP")) {
+        launch_native(equals(line, "PING") ? "B:/bin/ping" :
+                      equals(line, "PING6") ? "B:/bin/ping6" : "B:/bin/http", arguments, 'D', false);
     } else if (equals(line, "DOAS")) {
         launch_native("B:/bin/doas", arguments, 'D', true);
     } else if (equals(line, "CFDISK") || equals(line, "AUTO-PART")) {
@@ -502,7 +509,7 @@ void kernel_main(void)
     else if (platform_boot_option("opt/ddos/calculator"))
         native_desktop(EXT2_ROOT, "/bin/calculator");
     for (;;) {
-        char line[128];
+        char line[256];
         unsigned length = 0;
         platform_putc(drive);
         print(":");

@@ -44,7 +44,7 @@ static inline GR_FONT_ID desk_load_font(const char *path)
 
 static inline bool desk_sync_appearance(void)
 {
-    long next = syscall(DDOS_UI_SCALE, 0);
+    long next = syscall(NtDesktopScale, 0);
     bool rescaled = next >= DDOS_SCALE_MIN && next <= DDOS_SCALE_MAX && next != desk_scale;
     if (rescaled) {
         desk_scale = next;
@@ -54,7 +54,7 @@ static inline bool desk_sync_appearance(void)
         GrSetFontSizeEx(desk_font, desk_px(12), 0);
     if (desk_font_gc) {
         char path[DDOS_FONT_PATH];
-        if (syscall(DDOS_UI_FONT, path, 0) == 0 && strcmp(path, desk_font_path)) {
+        if (syscall(NtDesktopFont, path, 0) == 0 && strcmp(path, desk_font_path)) {
             GR_FONT_ID new_font = desk_load_font(path);
             if (new_font) {
                 GrSetGCFont(desk_font_gc, new_font);

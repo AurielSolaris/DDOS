@@ -108,7 +108,7 @@ static int guest_interrupt(x86emu_t *emu, u8 vector, unsigned type)
             emu->x86.R_AX, emu->x86.R_BX, emu->x86.R_CX, emu->x86.R_DX,
             emu->x86.R_SI, emu->x86.R_DI, emu->x86.R_DS, emu->x86.R_ES, emu->x86.R_FLG
         };
-        if (!call_kernel(DDOS_DOS_CALL, vector, (uintptr_t)&frame, 0, 0)) {
+        if (!call_kernel(NtDosInterrupt, vector, (uintptr_t)&frame, 0, 0)) {
             emu->x86.R_AX = frame.ax;
             emu->x86.R_BX = frame.bx;
             emu->x86.R_CX = frame.cx;
@@ -128,7 +128,7 @@ int main(int argc, char **argv)
     if (argc != 3)
         return 1;
     struct dos_start start;
-    int result = call_kernel(DDOS_DOS_LOAD, (uintptr_t)argv[1], (uintptr_t)argv[2],
+    int result = call_kernel(NtDosLoadProgram, (uintptr_t)argv[1], (uintptr_t)argv[2],
                              (uintptr_t)memory, (uintptr_t)&start);
     if (result) {
         fprintf(stderr, "DOS: cannot load %s%s\n", argv[1], result == -13 ?

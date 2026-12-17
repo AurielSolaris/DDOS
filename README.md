@@ -7,6 +7,36 @@ EDOS with the shell, SDK, init, desktop, bundled tools, and the system
 image. It boots through BIOS or x64 UEFI and runs DOS COM and MZ programs
 in a protected emulator.
 
+## Quick start
+
+From the repository root, build the full distribution, then choose one
+boot command. A fresh checkout needs the [host tools](#build-and-run)
+and [port dependencies](#busybox-runit-and-nano-x).
+
+```sh
+python build.py --all --wifi current
+python boot.py --uefi
+```
+
+Use `--all --no-wifi` on hosts without Linux NetworkManager. QEMU still
+uses the host internet connection. For an interactive choice, use
+`python build.py --all`. Rebuilding preserves the persistent data image.
+
+| Boot command | Starting environment |
+| --- | --- |
+| `python boot.py` | BIOS and the DDOS prompt |
+| `python boot.py --uefi` | UEFI and the DDOS prompt. Enter `NANOWM` for the desktop. |
+| `python boot.py --runit` | UEFI with runit as PID 1. Enter `desktop` in BusyBox. |
+| `python boot.py --calculator` | UEFI directly into Calculator |
+
+At the DDOS prompt try `PING -c 3 10.0.2.2`, `PING6 -c 1 fec0::2`,
+`HTTP example.com` or `LUA -e "print(6 * 7)"`. Use `HELP` for shell commands.
+
+[Build features](#choosing-build-features) · [Networking](#networking-in-qemu) ·
+[Ping options](#lua-ping-and-ping6) · [Wi-Fi](#wi-fi-in-qemu) ·
+[Lua](#lua) · [Syscall map](docs/SYSCALL_MAP.md) ·
+[Directory structure](#directory-structure) · [Tests](#qemu-smoke-checks)
+
 ## Project website
 
 The [site directory](site/) contains the DDOS project website, built with
@@ -24,6 +54,8 @@ current limits, and source files.
 | --- | --- |
 | VM memory and storage | 4 GiB fixed guest RAM by default, with an 8 GiB preset and a 32 GiB persistent QCOW2 disk. Native tasks use a reserved low-memory arena. |
 | Init | `python boot.py --runit` runs runit as PID 1. Type `desktop` in BusyBox to launch the UI, then press Esc to return to the same shell. |
+| Network | Polled NE2000 Ethernet, IPv4 and IPv6 echo, Cloudflare DNS, IPv4 TCP and HTTP, optional host Wi-Fi bridge. |
+| Lua | Static Lua 5.5.1, luac, an EDOS networking module and the Lua ping commands. |
 | Desktop apps | Calculator, Calendar, Clock, Notepad, File Manager, Settings, Task Manager, and Snake. |
 | UI | Nano-X and NanoWM with a searchable launcher, frosted panels, 75–125% app scaling, and CPU or SSE2 presentation. Inter desktop text and the JetBrains Mono UEFI console use grayscale antialiasing. |
 
@@ -57,6 +89,53 @@ python build.py
 python boot.py          # BIOS with DOS COM and MZ EXE execution
 python boot.py --uefi   # x64 UEFI with GOP graphics
 ```
+
+### Choosing build features
+
+```sh
+python build.py --all
+python build.py --all --wifi current
+python build.py --all --no-wifi
+python build.py --desktop --runit --lua --htop --wifi readonly
+```
+
+`--all` includes BusyBox, runit, the NanoWM desktop, cfdisk, auto-part,
+Lua, luac, DOS VM and htop. It prompts for Wi-Fi and falls back to read-only
+when standard input is closed. See [Wi-Fi in QEMU](#wi-fi-in-qemu) for overrides.
+BIOS and UEFI images are always built. Choose the startup mode at boot.
+
+Chain bare port switches to select a subset. `--runit` includes BusyBox,
+`--lua` includes luac, and `--cfdisk` includes auto-part. Use `--dosvm`,
+`--busybox`, `--auto-part`, `--luac` or `--microwindows` for individual ports.
+Without bare port switches, existing outputs are discovered automatically.
+`--desktop` requires the full Microwindows suite and works with either mode.
+Explicit file or directory arguments override cached paths.
+
+Missing ports use the existing shell build scripts. They can fetch pinned
+sources and prepare the musl sysroot. See [build dependencies](#busybox-runit-and-nano-x).
+Use `--wallpaper PATH` or `--file PATH` for your own assets.
+
+| Build switch | Included programs or effect |
+| --- | --- |
+| `--busybox [FILE]` | BusyBox and its `sh` entry point |
+| `--runit [DIR]` | runit, runit-init, runsvdir, runsv, sv and the required shell |
+| `--desktop` or `--microwindows [DIR]` | Nano-X, NanoWM, the launcher and desktop apps |
+| `--lua [FILE]` and `--luac [FILE]` | Interpreter and compiler. Bare `--lua` requests both. |
+| `--cfdisk [FILE]` and `--auto-part [FILE]` | Disk tools. Bare `--cfdisk` requests both. |
+| `--dosvm [FILE]` | COM and MZ emulator |
+| `--htop [FILE]` | Process monitor |
+| `--app PATH` | Replace the native demo source |
+| `--file PATH` | Add a file to `B:/bin`. Repeat for multiple files. |
+| `--wallpaper PATH` | Convert a desktop wallpaper using Pillow |
+| `--system-image PATH` | Write an alternate system disk. Pass the same path to `boot.py`. |
+
+The builder reuses existing binaries. To rebuild a changed port, rerun
+its `tools/build-*.sh` recipe before packaging. The bundled Lua port is
+rebuilt automatically when selected and its cached network bindings are
+missing. `--all` does not pick a custom app, wallpaper or disk size.
+Run `python build.py --help` and `python boot.py --help` for complete flags.
+
+### Disks and display
 
 Use `MEM` at the DDOS prompt to check the configured RAM and `DISKS` to
 check mounted ext2 capacity and free space. To boot a named preset or an
@@ -185,7 +264,7 @@ built at `build/uefi/EFI/BOOT/BOOTX64.EFI`. The kernel reserves
 | Drive | Purpose |
 | --- | --- |
 | `A:/` | FAT12 boot medium at `build/ddos.img`. Its reserved sectors hold the bootloader and flat kernel. |
-| `B:/` | Read-only ext2 system image at `build/system.ext2`, with `bin`, `etc`, and `tmp` directories. |
+| `B:/` | Read-only ext2 system image at `build/system.ext2`, with `bin`, `etc`, `fonts` and `tmp` directories. |
 | `C:/` | Reserved for swap. Native path calls return `ENODEV`. |
 | `D:/` | Persistent ext2 data in `build/data-32g.qcow2` by default. Rebuilding preserves it. |
 | `E:/` | Optional ext2 USB 2.0 mass-storage volume detected at boot. Native path calls return `ENODEV` when absent. |
@@ -209,7 +288,10 @@ python build.py --file path/to/hello.elf
 The DDOS shell starts on `D:/` when the data volume mounts.
 Use drive-qualified paths with forward slashes, such as `D:/documents` or
 `B:/bin`. The prompt displays the current directory in this format.
-The shell accepts backslashes in existing DOS paths as well.
+The shell accepts backslashes in existing DOS paths as well. Its input
+line holds 255 characters. Native commands accept up to 31 arguments
+after the executable name, subject to the 768-byte startup buffer shared
+by strings and the initial argument and environment tables.
 `HELP` lists the current commands with their syntax. Use `SHUTDOWN`
 to power off or `REBOOT` to restart the default QEMU PC, on BIOS or UEFI.
 
@@ -318,9 +400,11 @@ Build your own small program with `python build.py --app path/to/app.c`
 and include `<ddos.h>`. The build links it with the startup code and
 minimal C library in `ddos/sdk/` and installs it at `B:/bin/ddosapp`.
 
-The `INT 80h` gateway dispatches EDOS native services and DOS emulator
-calls before passing Linux i386 calls to the compatibility adapter. The
-adapter uses the Linux i386 syscall numbers and register order.
+New DDOS programs can use `NtCall` with the [EDOS service identifiers](edos/include/edos/services.h).
+The [synchronous handle API](ddos/sdk/include/winbase.h) includes `ReadFile`,
+`WriteFile`, `CloseHandle`, `GetStdHandle` and `GetCurrentProcessId`.
+The `INT 80h` gateway translates Linux i386 numbers to the same native
+services through the [compatibility table](edos/abi/linux_i386/syscalls.c).
 `EAX` carries the number or result. Arguments are in `EBX`, `ECX`,
 `EDX`, `ESI`, `EDI`, and `EBP`. Errors are negative errno values.
 The C library covers file I/O, vector reads and writes, seek, heap and anonymous
@@ -355,7 +439,143 @@ for its rendering and font engine. The original DDOS link layout retains its
 compact memory layout. The bundled musl programs target i686 with SSE2.
 Dynamic linking and PIE are pending.
 
-### Local pipes and Nano-X transport
+### Syscall migration
+
+[EDOS service identifiers](edos/include/edos/services.h) cover 89 native
+services. The i386 adapter maps 71 Linux numbers to those services. The
+[EDOS syscall map](docs/SYSCALL_MAP.md) lists the native and Linux i386
+numbers, Windows-style native names, DOS interrupt functions and a
+migration order based on breakage risk.
+
+## Networking in QEMU
+
+`boot.py` attaches a polled ISA NE2000 at I/O port `0x300` to QEMU user
+networking. EDOS uses static addresses. The Wi-Fi bridge is optional.
+
+| Protocol | Guest | QEMU gateway | Discovery |
+| --- | --- | --- | --- |
+| IPv4 | `10.0.2.15` | `10.0.2.2` | ARP |
+| IPv6 echo | `fec0::15` | `fec0::2` | ICMPv6 neighbor discovery |
+
+Test the local gateway first. A reply confirms the guest NIC and echo path.
+Then try an external IP and a name. Internet ICMP depends on QEMU, host
+permissions, routing and the destination. An echo timeout alone says
+nothing about whether a web server accepts HTTP.
+
+```text
+ping -c 3 10.0.2.2
+ping6 -c 1 fec0::2
+ping -c 1 1.1.1.1
+ping -c 1 google.com
+ping -c 1 duckduckgo.com
+ping -c 1 bing.com
+ping -c 1 huggingface.co
+```
+
+Cloudflare DNS uses UDP over IPv4 to `1.1.1.1` with `1.0.0.1` on timeout.
+The resolver requests A or AAAA records and returns the first matching
+address. Eight cache slots distinguish the name and record type. Each entry
+expires at the shortest TTL seen through that answer, capped at five minutes.
+Pinging the resolver checks reachability. DNS queries populate the cache.
+
+### Lua ping and ping6
+
+Build with `--lua` or `--all`. The system image installs the same
+[Lua script](ddos/programs/ping.lua) as `B:/bin/ping` and `B:/bin/ping6`.
+The DDOS shell and BusyBox can both run it. Use `PING --help` for syntax.
+**By default it runs continuously. Press Ctrl-C or Esc to print statistics
+and stop.** For scripts, specify a count or deadline.
+
+```text
+ping -c 4 -i 0.5 -s 32 -t 48 -p a5 10.0.2.2
+ping -4nq -c3 -I eth0 google.com
+ping -v -W 2 -w 5 -c 3 huggingface.co
+ping -6 -c1 ::1
+ping6 -c 2 -I fec0::15 fec0::2
+```
+
+| Option | Behavior |
+| --- | --- |
+| `-4`, `-6` | Choose IPv4 or IPv6. Names default to IPv4 with `ping` and IPv6 with `ping6`. IPv6 literals select IPv6 automatically. |
+| `-c COUNT` | Send at most COUNT requests. Zero or omitted means continuous. |
+| `-s BYTES` | Data size excluding the 8-byte echo header. Default 56, range 0–1472 for IPv4 and 0–1452 for IPv6. |
+| `-i SECONDS` | Interval between sends. Default 1 second. Fractional seconds are accepted down to 0.2. |
+| `-A` | Schedule the next request on reply, with at least 200 ms between sends. |
+| `-t TTL` | IPv4 time to live or IPv6 hop limit from 1 to 255. Default 64. |
+| `-I SOURCE` | Select the configured `eth0` / `ne2000` interface or its guest IP. For loopback use `lo`, `127.0.0.1` or `::1`. |
+| `-W SECONDS` | After the last counted send, wait this long if no reply has arrived. Default 10 seconds. With prior replies the wait is twice the longest RTT, at least one second. |
+| `-w SECONDS` | Overall echo deadline after resolution. Zero disables the deadline. |
+| `-p HEXBYTE` | Fill the payload with a byte such as `a5` or `0xff`. Default zero. |
+| `-n` | Numeric reply addresses, already the default. No reverse lookup is performed. |
+| `-q`, `-v` | Quiet prints the header and summary only. Verbose adds configuration and diagnostics. The options are mutually exclusive. |
+| `-h`, `--help`, `--` | Show usage or end option parsing with `--`. |
+
+The summary includes packets sent and received, duplicates, loss and
+minimum, average and maximum round-trip times. The timer has millisecond
+resolution and includes polling delay. Duplicate replies affect timing
+but do not reduce packet loss. Lua keeps the last 1,024 sequence slots.
+Exit status is 1 on errors, no replies, or fewer than the requested count
+when a deadline is set. Otherwise it is 0.
+
+The options follow BusyBox ping. EDOS has one external interface, no
+fragmentation and no IPv6 extension-header processing. Loopback and
+guest-local echoes stay inside EDOS. The network stack shares one receive
+queue, so concurrent clients can miss packets. With no compatible Lua
+module, `PING HOST` falls back to the original one-shot IPv4 program.
+That fallback has no option parser or `PING6`.
+
+### TCP and HTTP
+
+```text
+http example.com
+http http://10.0.2.2:8000/index.html
+```
+
+The second example requires a host HTTP server on port 8000. HTTP prints
+the raw HTTP/1.0 GET response including headers. TLS, redirect following
+and chunk decoding are absent. A successful ping to a service such as
+Hugging Face does not establish an HTTPS session.
+
+The [Winsock-style SDK](ddos/sdk/include/winsock.h) exposes blocking IPv4
+operations. Linux i386 callers can use AF_INET SOCK_STREAM socket, connect,
+read, write and close. One TCP connection can be active at a time. TCP has
+no retransmission or nonblocking readiness support. DNS and TCP polling
+can stall other tasks during a timeout.
+
+The [checksum routine](edos/kernel/io/checksum.h) adapts
+[NetBSD ping](https://github.com/NetBSD/src/blob/trunk/sbin/ping/ping.c).
+Include its license notice with binary distributions.
+
+### Wi-Fi in QEMU
+
+The Wi-Fi driver and `wifi` command are built into every image. To configure
+the Linux NetworkManager bridge while building, run
+
+```sh
+python build.py --wifi
+python boot.py
+```
+
+Choose **1** to use the host's active Wi-Fi profile at each boot, **2** to
+enter a saved profile UUID, or **3** for read-only access. Find saved UUIDs
+with `nmcli -f NAME,UUID,TYPE connection show`. If more than one Wi-Fi
+connection is active, select a UUID explicitly.
+
+For unattended builds use `--wifi current`, `--wifi UUID` or `--wifi readonly`.
+The choice stays under `build/` on the host and applies only to that system
+image. A plain rebuild clears it. Use the same options on `boot.py` to
+override the choice for one run. `python boot.py --wifi` prompts again,
+`--wifi-profile UUID` remains supported and `--no-wifi` disables the bridge.
+
+Inside DDOS, `wifi status` shows connection state and `wifi list` shows
+nearby networks. With a selected profile, any guest program can request
+activation of that one host profile using `wifi connect`. This can change
+the host connection. Selecting a profile alone does not switch networks.
+NetworkManager keeps credentials on the host. The bridge uses COM2 and
+requires Linux with `nmcli`. QEMU internet access follows the host route
+even when the bridge is disabled.
+
+## Local pipes and Nano-X transport
 
 Musl and BusyBox use byte-stream pipes through the Linux syscall ABI.
 DDOS also accepts case-insensitive Windows-style names such as
@@ -370,6 +590,8 @@ existing local socket protocol. Named pipes and sockets expose distinct
 interfaces, similar to the split in Wine.
 [Wine named pipes](https://github.com/wine-mirror/wine/blob/master/server/named_pipe.c) and
 [Wine sockets](https://github.com/wine-mirror/wine/blob/master/server/sock.c).
+
+## Bundled programs
 
 ### htop
 
@@ -421,6 +643,35 @@ LUA D:/hello.lua "script argument"
 LUAC -o D:/hello.luac D:/hello.lua
 LUA D:/hello.luac
 ```
+
+The [Lua networking binding](ddos/ports/lua/edos_net.c) preloads
+`require("edos.net")`. For a one-shot IPv4 check from the Lua prompt, run
+
+```lua
+net = require("edos.net")
+ip = assert(net.DnsQueryA("example.com"))
+print(assert(net.IcmpSendEcho(ip)), "ms")
+```
+
+The one-shot calls return an IPv4
+integer and elapsed milliseconds respectively, or `nil, errno` on failure.
+[Lua ping](#lua-ping-and-ping6) uses `ResolvePeer` for packed addresses,
+`IcmpSend` and `IcmpReceive` for independent probes, `GetTickCount64` for
+elapsed time and `WaitForCancel` for interruptible waits. EDOS handles
+packets, checksums and neighbor discovery. Lua handles options, scheduling,
+reply accounting, output and exit codes.
+
+To repeat the snapshot stress test, run
+
+```sh
+python build.py --lua --file tools/tests/stress.lua
+python tools/tests/network.py --lua-stress
+```
+
+The test compiles the script to bytecode inside QEMU, executes recursive
+Fibonacci, allocates and sorts 100,000 records across 100 batches, checks
+garbage collection and sends 1,000 coroutine-driven echoes to the local
+QEMU gateway. Add `--live` for one DNS-backed ping per public target.
 
 Use `Ctrl-D` at an empty prompt or enter `os.exit()` to return to DDOS.
 Relative script and output paths use the selected ext2 drive and directory.
@@ -635,36 +886,47 @@ on BIOS and UEFI. Native applications use the static ELF32 loader.
 
 ```text
 DDOS/
-├── edos/                     Kernel modules and public interfaces
+├── build.py                   Distribution builder, feature selection and image paths
+├── boot.py                    QEMU launcher, firmware, storage and Wi-Fi options
+├── edos/
 │   ├── abi/
-│   │   ├── native/           EDOS service dispatch
-│   │   ├── dos/              DOS emulator services
-│   │   └── linux_i386/       Linux syscall translation
-│   ├── include/edos/         Public EDOS ABI headers
+│   │   ├── native/            Service gateway, dispatch, exits and restarts
+│   │   ├── dos/               DOS emulator and disk calls
+│   │   └── linux_i386/        Linux number translation and socketcall decoding
+│   ├── include/edos/          Public services.h, net.h and device/process interfaces
 │   └── kernel/
-│       ├── exec/             ELF loading and process startup
-│       ├── io/               Descriptors, devices, pipes, and local sockets
-│       ├── mm/               Task memory and user address validation
-│       ├── security/         doas authorization
-│       ├── startup/          Bootstrap desktop session
-│       └── task/             Scheduling, task lifecycle, signals, and accounting
-├── src/                      Firmware and other sources linked into EDOS
-│   ├── arch/x86/             Protected mode, privilege transitions, and linker script
-│   ├── boot/                 BIOS and UEFI loaders and handoff
-│   ├── drivers/              Block I/O, ATA, EHCI USB storage, PS/2, and console font
-│   ├── fs/                   VFS drive routing, FAT12, and ext2
-│   ├── include/              Private kernel headers
-│   └── kernel/               Bootstrap shell, console helpers, and DOS loader and file services
-├── ddos/                     DDOS userland sources
-│   ├── desktop/              Nano-X integration and desktop apps
-│   ├── ports/                Bundled upstream software recipes and patches
-│   ├── programs/             doas, dosvm, auto-part, and the native demo
-│   └── sdk/                  C runtime, native libc, headers, and compatibility adapters
-├── system/                   System disk configuration, runit scripts, and fonts
-├── tools/                    Host build scripts, image builders, and runtime smoke test
-├── site/                     Project website and component documentation
-├── build.py                  Assemble the DDOS distribution
-└── boot.py                   Launch DDOS in QEMU
+│       ├── exec/              ELF loading, shebang handling and process startup
+│       ├── io/                Files, devices, pipes, local IPC, net.c and checksum.h
+│       ├── mm/                Task memory and address validation
+│       ├── security/          doas authorization
+│       ├── startup/           Desktop session
+│       └── task/              Scheduler, deadlines, signals and accounting
+├── src/
+│   ├── arch/x86/              Privilege transitions, clock, power and linker script
+│   ├── boot/                  BIOS and x64 UEFI loaders
+│   ├── drivers/               NE2000, COM2 Wi-Fi bridge, ATA, EHCI, PS/2 and video
+│   ├── fs/                    VFS routing, FAT12 and ext2
+│   ├── include/               Private kernel and driver headers
+│   └── kernel/                Bootstrap shell, console and DOS file services
+├── ddos/
+│   ├── desktop/               Nano-X integration and desktop applications
+│   ├── ports/                 Port recipes, patches and shared build helpers
+│   │   └── lua/               Lua 5.5.1 build, interpreter patch and edos_net.c
+│   ├── programs/              ping.lua, net.c, doas, dosvm, auto-part and demo
+│   └── sdk/                   CRT, libc and compatibility adapters
+│       └── include/           ddos.h, winbase.h, winsock.h and process helpers
+├── system/                    Fonts, login profile, runit stages and services
+├── tools/
+│   ├── build_features.py      Port selection, dependencies and cached outputs
+│   ├── build_edos.py          Kernel components, BIOS and EFI builds
+│   ├── system_image.py        B:/ packaging and Lua ping selection
+│   ├── disk_image.py          Persistent disk creation and inspection
+│   ├── wifi.py                Host profile selection and NetworkManager bridge
+│   └── tests/                 ABI, ports, Wi-Fi, QEMU, Lua and ping checks
+├── docs/SYSCALL_MAP.md        Native IDs, compatibility numbers and migration risk
+├── site/                      Website and component documentation
+├── .ref/                      Local upstream checkouts, generated on demand
+└── build/                     Generated images, binaries, link maps and host settings
 ```
 
 Native applications include SDK headers from `ddos/sdk/include` and EDOS
@@ -697,6 +959,38 @@ Build it with the static i386 musl toolchain, name the binary
 disk, run `RUN /bin/stage3check` under both BIOS and UEFI.
 
 ## QEMU smoke checks
+
+### Build, ABI and Lua checks
+
+Run these from the repository root. The last command uses a host Lua
+interpreter with Lua 5.3 or newer. These checks require no internet access.
+
+```sh
+python -m unittest tools.tests.test_build_features tools.tests.test_wifi
+python tools/tests/syscall_map.py
+lua tools/tests/ping.lua
+```
+
+The Lua test supplies deterministic replies, delays, duplicates and
+ICMP errors to verify scheduling, loss and exit status.
+
+### Guest network regression
+
+```sh
+python build.py --all --no-wifi --file tools/tests/stress.lua --system-image build/test.ext2
+python tools/tests/network.py --system-image build/test.ext2 --lua-stress
+```
+
+The BIOS test uses a snapshot of the default 32 GiB QCOW2 data image,
+a temporary loopback HTTP server and the guest debug console. With Lua
+ping installed it checks both gateways, combined flags, quiet mode,
+deadlines, invalid size and Ctrl-C. `--lua-stress` requires the extra
+`stress.lua` file and luac. Add `--live` to send one public echo each to
+Google, DuckDuckGo, Bing and Hugging Face. Without that flag, all probes
+stay local. The default system image can be tested with
+`python tools/tests/network.py`.
+
+### USB storage
 
 Create a fresh USB image with the commands in [USB 2.0 storage](#usb-20-storage).
 Boot it with `--usb-image` on either BIOS or UEFI. Run these commands
@@ -731,6 +1025,8 @@ filename so the destination is available.
 | Kernel, processes, VFS, and system image builder | DDOS implementations in C, NASM, and Python. FAT12, ATA PIO, ext2, and static ELF32 use their underlying formats and interfaces. DDOS combines drive letters with POSIX absolute paths. |
 | Block layer and USB 2.0 storage | DDOS sector interface and DOS-style drive routing. The EHCI controller and USB mass-storage implementation were written for DDOS with FreeBSD's [EHCI driver](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/usb/controller/ehci.c) and [umass driver](https://cgit.freebsd.org/src/tree/sys/dev/usb/storage/umass.c) as references. The interfaces follow Intel's [EHCI specification](https://www.intel.com/content/www/us/en/products/docs/io/universal-serial-bus/ehci-specification.html) and USB-IF's [Bulk-Only Transport specification](https://www.usb.org/document-library/mass-storage-bulk-only-10). |
 | PS/2, framebuffer, and guest power | DDOS drivers and QEMU integration. The PS/2 packet handling was informed by [Linux psmouse](https://github.com/torvalds/linux/blob/master/drivers/input/mouse/psmouse-base.c) and [FreeBSD psm](https://github.com/freebsd/freebsd-src/blob/main/sys/dev/atkbdc/psm.c). The QEMU launcher uses [firmware configuration](https://www.qemu.org/docs/master/specs/fw_cfg.html), and guest shutdown uses [QEMU's PIIX4 ACPI controller](https://github.com/qemu/qemu/blob/master/hw/acpi/piix4.c). |
+| Ethernet, DNS, ICMP and HTTP | EDOS NE2000 and protocol implementation with a [NetBSD-derived checksum](edos/kernel/io/checksum.h). The Lua client follows the [BusyBox ping interface](https://github.com/mirror/busybox/blob/master/networking/ping.c). |
+| Lua | [Lua 5.5.1](https://www.lua.org/ftp/) with DDOS console input, search paths and a statically linked networking module. |
 | Native ABI, pipes, and local sockets | DDOS runtime with a subset of the Linux i386 syscall ABI for musl. The named-pipe namespace follows Windows naming and the interface split was informed by [Wine](https://github.com/wine-mirror/wine/blob/master/server/named_pipe.c). DDOS implements its own queues and local socket adapter. |
 | doas | DDOS-native console client and kernel disk authorization. The command name follows [OpenBSD doas](https://man.openbsd.org/doas.1). |
 | C libraries | The small freestanding library in `ddos/sdk/` is DDOS code. The optional static libc is [upstream musl](https://git.musl-libc.org/git/musl/) with a local i386 TLS selector adjustment for Ring 2. |

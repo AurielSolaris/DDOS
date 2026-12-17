@@ -1,11 +1,13 @@
 #ifndef DDOS_DOS_H
 #define DDOS_DOS_H
 
+#include <edos/services.h>
+
 #include <stdint.h>
 
 enum {
     DOS_MEMORY_BASE = 0x30000, DOS_MEMORY_SIZE = 0x10000,
-    DDOS_DOS_LOAD = 0x4457, DDOS_DOS_CALL = 0x4458,
+    DDOS_DOS_LOAD = NtDosLoadProgram, DDOS_DOS_CALL = NtDosInterrupt,
 };
 
 struct dos_frame {

@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 
+from tools import wifi
 from tools.build_common import BIOS_IMAGE, EFI_DIRECTORY, EFI_PATH, ROOT, SYSTEM_IMAGE
 from tools.disk_image import data_image_format, data_image_path
 from tools.host import LINUX, WINDOWS, arch_linux
@@ -60,6 +61,7 @@ def main():
     startup_options = parser.add_mutually_exclusive_group()
     startup_options.add_argument("--runit", action="store_true", help="boot UEFI with runit as PID 1")
     startup_options.add_argument("--calculator", action="store_true", help="boot UEFI and open the calculator")
+    wifi.add_options(parser)
     parser.add_argument("--debug-log", type=Path, help="write guest debug console output to a file")
     parser.add_argument("--system-image", type=Path, default=SYSTEM_IMAGE, help="ext2 system image to boot")
     parser.add_argument("--usb-image", type=Path, help="attach a raw image as a USB 2.0 storage device")
@@ -74,12 +76,20 @@ def main():
     parser.add_argument("--vram-mib", type=int, choices=(16, 32, 64, 128, 256, 512),
                         default=512, help="Standard VGA memory in MiB (default: 512)")
     args = parser.parse_args()
+    try:
+        wifi_mode = (wifi.choose(args.wifi) if args.wifi is not None
+                     else wifi.saved_choice(ROOT / args.system_image))
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    if wifi_mode != "off" and (not LINUX or not shutil.which("nmcli")):
+        parser.error("Wi-Fi integration requires a Linux host with NetworkManager and nmcli")
     ram_mib = args.ram_gib * 1024 if args.ram_gib is not None else args.ram_mib
     if ram_mib is None:
         ram_mib = DEFAULT_RAM_MIB
     if not 64 <= ram_mib <= MAX_RAM_MIB:
         parser.error(f"--ram-mib must be between 64 and {MAX_RAM_MIB}")
     machine = ("-m", str(ram_mib), "-vga", "none",
+               "-netdev", "user,id=lan", "-device", "ne2k_isa,netdev=lan,mac=52:54:00:12:34:56",
                "-device", f"VGA,vgamem_mb={args.vram_mib}")
     startup_app = "runit" if args.runit else "calculator" if args.calculator else None
     args.uefi |= startup_app is not None
@@ -147,6 +157,12 @@ def main():
                 boot_option = boot_image.as_posix().replace(",", ",,")
                 command = (qemu, *machine, "-drive", f"file={boot_option},format=raw,if=floppy",
                            "-boot", "a", *data_disk, *debug)
+            if wifi_mode != "off":
+                profile = None if wifi_mode == "readonly" else wifi_mode
+                try:
+                    return wifi.run_with_wifi((*command, *usb), ROOT, profile)
+                except (ValueError, subprocess.SubprocessError) as error:
+                    parser.error(f"Wi-Fi integration failed ({error})")
             return subprocess.run((*command, *usb), cwd=ROOT).returncode
     except OSError as error:
         raise SystemExit(f"Could not launch QEMU: {error}") from error

@@ -5,6 +5,7 @@ from io import BytesIO
 from pathlib import Path
 import shutil
 
+from tools import build_features, wifi
 from tools.build_common import (
     BIOS_IMAGE, BUILD, EFI_PATH, I386_FLAGS, REQUIRED_TOOLS, ROOT, SYSTEM_IMAGE, run,
 )
@@ -24,9 +25,10 @@ def build_native_app(source):
     run("ld.lld", "-m", "elf_i386", "--gc-sections", "--strip-all", "-T", "ddos/sdk/link.ld",
         "build/user-crt.o", "build/user-libc.o", "build/user-process-status.o",
         "build/user-app.o", "-o", "build/DDOSAPP.ELF")
-    run("clang", *flags, "-c", "ddos/programs/doas.c", "-o", "build/user-doas.o")
-    run("ld.lld", "-m", "elf_i386", "-T", "ddos/sdk/link.ld", "--gc-sections", "--strip-all",
-        "build/user-crt.o", "build/user-libc.o", "build/user-doas.o", "-o", "build/doas")
+    for name in ("doas", "net"):
+        run("clang", *flags, "-c", f"ddos/programs/{name}.c", "-o", f"build/user-{name}.o")
+        run("ld.lld", "-m", "elf_i386", "-T", "ddos/sdk/link.ld", "--gc-sections", "--strip-all",
+            "build/user-crt.o", "build/user-libc.o", f"build/user-{name}.o", "-o", f"build/{name}")
     return BUILD / "DDOSAPP.ELF"
 
 
@@ -48,22 +50,14 @@ def prepare_wallpaper(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    wifi.add_options(parser)
     parser.add_argument("--file", action="append", type=Path, default=[],
                         help="install a file in B:/bin (repeatable)")
     parser.add_argument("--app", type=Path, default=ROOT / "ddos/programs/app.c",
                         help="build a Ring 2 C application in place of the default demo")
-    parser.add_argument("--busybox", type=Path,
-                        help="install an i386 static BusyBox as B:/bin/busybox and B:/bin/sh")
-    parser.add_argument("--cfdisk", type=Path, help="install a static i386 cfdisk as B:/bin/cfdisk")
-    parser.add_argument("--auto-part", type=Path, help="install a static i386 auto-part as B:/bin/auto-part")
-    parser.add_argument("--lua", type=Path, help="install a static i386 Lua interpreter as B:/bin/lua")
-    parser.add_argument("--luac", type=Path, help="install a static i386 Lua compiler as B:/bin/luac")
-    parser.add_argument("--runit", type=Path, help="directory containing static runit tools")
-    parser.add_argument("--microwindows", type=Path, help="directory containing static Nano-X desktop programs")
+    build_features.add_options(parser)
     parser.add_argument("--wallpaper", type=Path,
                         help="import a JPEG, PNG, WebP, or other Pillow-readable desktop image")
-    parser.add_argument("--desktop", action="store_true",
-                        help="require a NanoWM desktop in the system image")
     parser.add_argument("--system-image", type=Path, default=ROOT / SYSTEM_IMAGE,
                         help="output path for the ext2 system image")
     parser.add_argument("--data-image", type=Path, help="persistent ext2 data image to create or keep")
@@ -72,29 +66,19 @@ def main():
     parser.add_argument("--data-format", choices=("qcow2", "raw"),
                         help="disk container format (default: QCOW2, or inferred from --data-image)")
     args = parser.parse_args()
+    try:
+        if args.wifi is not None:
+            wifi_mode = wifi.choose(args.wifi)
+        elif args.all:
+            wifi_mode = wifi.choose("ask", readonly_on_eof=True)
+        else:
+            wifi_mode = "off"
+    except ValueError as error:
+        parser.error(str(error))
     missing = [tool for tool in REQUIRED_TOOLS if not shutil.which(tool)]
     if missing:
         hint = " Install nasm, clang, lld, and llvm with pacman." if arch_linux() else ""
         parser.error(f"Required tools not found on PATH: {', '.join(missing)}.{hint}")
-    if args.busybox is None and (BUILD / "busybox").is_file():
-        args.busybox = BUILD / "busybox"
-    if args.cfdisk is None and (BUILD / "cfdisk").is_file():
-        args.cfdisk = BUILD / "cfdisk"
-    if args.auto_part is None and (BUILD / "auto-part").is_file():
-        args.auto_part = BUILD / "auto-part"
-    if args.lua is None and (BUILD / "lua").is_file():
-        args.lua = BUILD / "lua"
-    if args.luac is None and (BUILD / "luac").is_file():
-        args.luac = BUILD / "luac"
-    if args.runit is None and all((BUILD / "runit" / name).is_file()
-                                  for name in ("runit", "runit-init", "runsvdir", "runsv", "sv")):
-        args.runit = BUILD / "runit"
-    if args.microwindows is None and (BUILD / "microwindows" / "nanowm").is_file():
-        args.microwindows = BUILD / "microwindows"
-    if args.desktop and (args.microwindows is None or
-                         any(not (args.microwindows / name).is_file()
-                             for name in ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake", "calendar", "clock", "desktop"))):
-        parser.error("Desktop binaries are missing. Run sh tools/build-microwindows.sh or pass --microwindows.")
     size_gib = args.data_gib if args.data_gib is not None else MAX_DATA_GIB
     image_format = args.data_format or (data_image_format(args.data_image) if args.data_image else "qcow2")
     data_image = args.data_image or ROOT / data_image_path(size_gib, image_format)
@@ -121,14 +105,12 @@ def main():
         parser.error(str(error))
     BUILD.mkdir(exist_ok=True)
     args.system_image.parent.mkdir(parents=True, exist_ok=True)
-    native_app = build_native_app(args.app.resolve())
     try:
+        ports = build_features.resolve(args)
+        native_app = build_native_app(args.app.resolve())
         build_edos()
-        build_system(args.system_image, native_app, args.file, args.busybox, args.runit,
-                     args.microwindows, wallpaper, cfdisk=args.cfdisk, auto_part=args.auto_part, doas=BUILD / "doas",
-                     lua=args.lua, luac=args.luac,
-                     dosvm=BUILD / "dosvm" if (BUILD / "dosvm").is_file() else None,
-                     htop=BUILD / "htop" if (BUILD / "htop").is_file() else None)
+        build_system(args.system_image, native_app, args.file, wallpaper=wallpaper,
+                     doas=BUILD / "doas", net=BUILD / "net", **ports)
     except PermissionError as error:
         if WINDOWS and getattr(error, "winerror", None) in (5, 32):
             parser.error(f"Windows could not replace {args.system_image}. "
@@ -136,7 +118,14 @@ def main():
         raise
     except (OSError, ValueError) as error:
         parser.error(str(error))
+    try:
+        wifi.save_choice(args.system_image, wifi_mode)
+    except OSError as error:
+        parser.error(f"Could not save Wi-Fi settings ({error})")
     print(f"Built {args.system_image}")
+    if wifi_mode != "off":
+        label = wifi_mode if wifi_mode in ("current", "readonly") else "saved UUID"
+        print(f"Wi-Fi bridge enabled ({label}). Run python boot.py to use it.")
     try:
         data_image.parent.mkdir(parents=True, exist_ok=True)
         if create_data_if_missing(data_image, size_gib, image_format):

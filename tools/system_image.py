@@ -9,6 +9,9 @@ from tools.mkext2 import BLOCK, INODES, ROOT_BLOCK, image, mark
 
 
 SYSTEM_BLOCKS = BLOCK * 8
+RUNIT_PROGRAMS = ("runit", "runit-init", "runsvdir", "runsv", "sv")
+DESKTOP_PROGRAMS = ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr",
+                    "file_manager", "notepad", "snake", "calendar", "clock", "desktop")
 
 
 class SystemImage:
@@ -130,24 +133,30 @@ def install_directory(fs, number, parent, source):
     fs.directory(number, parent, entries)
 
 
-def build_system(output, app, files, busybox, runit=None, microwindows=None, wallpaper=None, *, cfdisk=None, auto_part=None, lua=None, luac=None, doas=None, dosvm=None, htop=None):
+def has_lua_network(data):
+    return all(symbol in data for symbol in (b"edos.net\0", b"IcmpSendEcho\0", b"DnsQueryA\0", b"IcmpReceive\0"))
+
+
+def build_system(output, app, files, busybox=None, runit=None, microwindows=None, wallpaper=None, *, cfdisk=None, auto_part=None, lua=None, luac=None, doas=None, dosvm=None, htop=None, net=None):
     fs = SystemImage()
     binary, configs, temporary, fonts = (fs.reserve_inode() for _ in range(4))
     programs = {"ddosapp": app.read_bytes()}
+    if net:
+        programs["wifi"] = programs["ping"] = programs["http"] = static_i386(net)
     if busybox:
         data = static_i386(busybox)
         programs.update(busybox=data, sh=data)
     for name, path in (("cfdisk", cfdisk), ("auto-part", auto_part), ("lua", lua), ("luac", luac), ("doas", doas), ("dosvm", dosvm), ("htop", htop)):
         if path:
             programs[name] = static_i386(path)
-    for source, names in (
-        (runit, ("runit", "runit-init", "runsvdir", "runsv", "sv")),
-        (microwindows, ("nano-X", "nanowm", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake", "calendar", "clock", "desktop")),
-    ):
+    if net and lua and has_lua_network(programs["lua"]):
+        script = Path(__file__).resolve().parents[1] / "ddos/programs/ping.lua"
+        programs["ping"] = programs["ping6"] = script.read_bytes()
+    for source, names in ((runit, RUNIT_PROGRAMS), (microwindows, DESKTOP_PROGRAMS)):
         if source:
             for name in names:
                 path = source / name
-                if name not in ("nano-X", "taskbar", "calculator", "settings", "task_mgr", "file_manager", "notepad", "snake", "calendar", "clock", "desktop") or path.is_file():
+                if name not in DESKTOP_PROGRAMS[1:] or path.is_file():
                     programs[name] = static_i386(path)
     for path in files:
         name = path.name

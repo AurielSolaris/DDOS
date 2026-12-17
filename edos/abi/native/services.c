@@ -1,27 +1,36 @@
 #include "abi/dos/services.h"
 #include "abi/linux_i386/syscalls.h"
 #include "abi/native/services.h"
-#include "kernel/mm/user_memory.h"
+#include "kernel/io/net.h"
 #include "kernel/security/doas.h"
 #include "kernel/startup/desktop.h"
 #include "kernel/task/process.h"
-#include <edos/desktop_status.h>
-#include <edos/doas.h>
-#include <edos/dos.h>
-#include <edos/process_status.h>
+
+unsigned EdosServiceNumber(unsigned number)
+{
+    return number < 0x4000 ? linux_i386_translate(number) : number;
+}
 
 int native_service_call(struct process *p)
 {
     struct native_frame *r = &p->space.frame;
-    switch (r->eax) {
-    case DDOS_DESKTOP_START: return start_desktop(p);
-    case DDOS_GET_PROCESS_STATUS: return process_status(p, r->ebx);
-    case DDOS_GET_STATUS: return desktop_status(p, r->ebx);
-    case DDOS_GET_GRAPHICS: case DDOS_UI_RENDER: case DDOS_UI_FONT:
-    case DDOS_UI_SCALE: case DDOS_DESKTOP_POWER: return desktop_control(p);
-    case DDOS_DOAS_EXEC: return doas_exec(p, r->ebx, r->ecx, r->edx);
-    case DDOS_DOS_LOAD: return native_dos_load(p, r);
-    case DDOS_DOS_CALL: return native_dos_call(p, r);
-    default: return linux_i386_call(p);
+    unsigned service = EdosServiceNumber(r->eax);
+    switch (service) {
+    case NtWlanControl: return WlanControl(p, r->ebx, r->ecx);
+    case NtWSASocketA: return WSASocketA(p, 0);
+    case NtWSAConnect: return WSAConnect(fd(p, r->ebx), r->ecx, r->edx);
+    case NtIcmpSendEcho: return IcmpSendEcho(r->ebx);
+    case NtIcmpEcho: return IcmpEcho(p, r->ebx, r->ecx);
+    case NtDnsQueryA: case NtDnsQueryAAAA:
+        return DnsQuery(p, r->ebx, r->ecx, service == NtDnsQueryAAAA);
+    case NtStartDesktop: return start_desktop(p);
+    case NtGetProcessStatus: return process_status(p, r->ebx);
+    case NtGetDesktopStatus: return desktop_status(p, r->ebx);
+    case NtGetGraphicsStatus: case NtDesktopRenderer: case NtDesktopFont:
+    case NtDesktopScale: case NtExitWindowsEx: return desktop_control(p);
+    case NtExecuteAuthorizedDiskTool: return doas_exec(p, r->ebx, r->ecx, r->edx);
+    case NtDosLoadProgram: return native_dos_load(p, r);
+    case NtDosInterrupt: return native_dos_call(p, r);
+    default: return NtDispatchService(p, service);
     }
 }

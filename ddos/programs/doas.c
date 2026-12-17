@@ -31,7 +31,7 @@ int main(int argc, char **argv)
     if (argc != (dos ? 4 : 3))
         return error("Usage: DOAS {CFDISK|AUTO-PART} DEVICE or DOAS DOS PROGRAM DEVICE\n");
     const char *device = argv[dos ? 3 : 2];
-    long result = ddos_syscall(DDOS_DOAS_EXEC, (uintptr_t)command, (uintptr_t)device,
+    long result = NtCall(NtExecuteAuthorizedDiskTool, (uintptr_t)command, (uintptr_t)device,
                                dos ? (uintptr_t)argv[2] : 0, 0, 0, 0);
     if (result == -13)
         return error("doas: authorization denied or disk is protected\n");

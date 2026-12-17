@@ -1,10 +1,12 @@
 #ifndef DDOS_PROCESS_STATUS_H
 #define DDOS_PROCESS_STATUS_H
 
+#include <edos/services.h>
+
 #include <stdint.h>
 
 enum {
-    DDOS_GET_PROCESS_STATUS = 0x4459,
+    DDOS_GET_PROCESS_STATUS = NtGetProcessStatus,
     DDOS_PROCESS_SLOTS = 24,
     DDOS_PROCESS_RUNNING = 1, DDOS_PROCESS_SLEEPING = 2, DDOS_PROCESS_ZOMBIE = 3,
 };

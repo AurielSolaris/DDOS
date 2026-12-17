@@ -148,14 +148,14 @@ int desktop_control(struct process *p)
 {
     const struct native_frame *r = &p->space.frame;
     switch (r->eax) {
-    case DDOS_GET_GRAPHICS: {
+    case NtGetGraphicsStatus: {
         uint8_t *out = task_user_span(p, r->ebx, sizeof(state->graphics), true);
         if (!out)
             return -EFAULT;
         copy(out, (const uint8_t *)&state->graphics, sizeof(state->graphics));
         return 0;
     }
-    case DDOS_UI_RENDER: {
+    case NtDesktopRenderer: {
         unsigned mode = r->ebx;
         if (!mode)
             return state->graphics.requested_mode;
@@ -170,7 +170,7 @@ int desktop_control(struct process *p)
             ? DDOS_RENDER_SSE2 : DDOS_RENDER_SOFTWARE;
         return 0;
     }
-    case DDOS_UI_FONT: {
+    case NtDesktopFont: {
         uint8_t *name = task_user_span(p, r->ebx, DDOS_FONT_PATH, !r->ecx);
         if (!name)
             return -EFAULT;
@@ -187,14 +187,14 @@ int desktop_control(struct process *p)
         }
         return 0;
     }
-    case DDOS_UI_SCALE:
+    case NtDesktopScale:
         if (r->ebx) {
             if (r->ebx < DDOS_SCALE_MIN || r->ebx > DDOS_SCALE_MAX)
                 return -EINVAL;
             state->ui_scale = r->ebx;
         }
         return state->ui_scale;
-    case DDOS_DESKTOP_POWER:
+    case NtExitWindowsEx:
         if (!p->can_power)
             return -EACCES;
         if (r->ebx == DDOS_POWER_OFF)

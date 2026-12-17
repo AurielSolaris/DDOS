@@ -63,3 +63,17 @@
  #if !defined(LUA_PATH_DEFAULT)
  #define LUA_PATH_DEFAULT  \
  		LUA_LDIR "?.lua;"  LUA_LDIR "?/init.lua;" \
+--- a/src/linit.c
++++ b/src/linit.c
+@@ -47,6 +47,11 @@
+   int mask;
+   const luaL_Reg *lib;
+   luaL_getsubtable(L, LUA_REGISTRYINDEX, LUA_PRELOAD_TABLE);
++#if defined(LUA_USE_DDOS)
++  extern int luaopen_edos_net(lua_State *L);
++  lua_pushcfunction(L, luaopen_edos_net);
++  lua_setfield(L, -2, "edos.net");
++#endif
+   for (lib = stdlibs, mask = 1; lib->name != NULL; lib++, mask <<= 1) {
+     if (load & mask) {  /* selected? */
+       luaL_requiref(L, lib->name, lib->func, 1);  /* require library */

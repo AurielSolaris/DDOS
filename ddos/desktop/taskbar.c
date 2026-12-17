@@ -224,7 +224,7 @@ static void menu_click(int x, int y, int width)
     if (!launcher && y >= POWER_Y && y < POWER_Y + 40) {
         unsigned action = x >= 16 && x < 146 ? DDOS_RESTART :
                           x >= MENU_W - 146 && x < MENU_W - 16 ? DDOS_POWER_OFF : 0;
-        if (action && syscall(DDOS_DESKTOP_POWER, action) < 0) {
+        if (action && syscall(NtExitWindowsEx, action) < 0) {
             notice = "Power action unavailable";
             paint_menu();
         }

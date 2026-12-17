@@ -1,6 +1,5 @@
 #include "kernel/task/scheduler.h"
 
-#include "abi/linux_i386/syscalls.h"
 #include "abi/native/services.h"
 #include "console.h"
 #include "kernel/startup/desktop.h"
@@ -44,7 +43,7 @@ void schedule_session(struct process *initial, const char *desktop_app)
                 unsigned number = pending_signal(p);
                 if (number) {
                     struct native_frame *frame = &p->space.frame;
-                    if (!(p->actions[number].flags & SA_RESTART) || !linux_i386_restart(p))
+                    if (!(p->actions[number].flags & SA_RESTART) || !NtRestartService(p))
                         frame->eax = -EINTR;
                     p->state = RUNNABLE;
                     p->deadline_set = false;
@@ -89,7 +88,7 @@ void schedule_session(struct process *initial, const char *desktop_app)
                 print("\r\n");
             }
             finish_task(p, 11);
-        } else if (linux_i386_exit(&p->space.frame, &status)) {
+        } else if (NtIsExit(&p->space.frame, &status)) {
             if (!slot) {
                 print("Native exit ");
                 number(status);

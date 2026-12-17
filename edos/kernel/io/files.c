@@ -1,3 +1,4 @@
+#include "kernel/io/net.h"
 #include "block.h"
 #include "bytes.h"
 #include "ext2.h"
@@ -29,6 +30,7 @@ static void release_file(struct file *file)
 {
     if (--file->refs)
         return;
+    NetClose(file);
     close_local_endpoint(file);
 }
 
@@ -198,6 +200,8 @@ int io_read(struct process *p, uint32_t number, uint32_t address, uint32_t size)
         return -EFAULT;
     if (!size)
         return 0;
+    if (file->volume == VFS_TCP)
+        return WSARecv(file, target, size);
     if (file->volume == VFS_SOCKET)
         return -ENOTCONN;
     if (file->volume == VFS_PIPE)
@@ -269,6 +273,8 @@ int io_write(struct process *p, uint32_t number, uint32_t address, uint32_t size
     const uint8_t *source = task_user_span(p, address, size, false);
     if (!source)
         return -EFAULT;
+    if (file->volume == VFS_TCP)
+        return WSASend(file, source, size);
     if (file->volume == VFS_SOCKET)
         return -ENOTCONN;
     if (file->volume == VFS_PIPE)
@@ -335,7 +341,7 @@ int seek(struct process *p, uint32_t descriptor, uint64_t offset, uint32_t resul
     if (!file)
         return -EBADF;
     const struct block_device *disk = physical_disk(file);
-    if ((!disk && file->volume == VFS_DEV) || file->volume == VFS_PIPE || file->volume == VFS_SOCKET)
+    if ((!disk && file->volume == VFS_DEV) || file->volume == VFS_PIPE || file->volume == VFS_SOCKET || file->volume == VFS_TCP)
         return -ESPIPE;
     uint8_t *result = task_user_span(p, result_address, 8, true);
     if (!result)

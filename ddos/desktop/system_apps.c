@@ -16,7 +16,7 @@ enum { RENDER_X = 28, RENDER_STEP = 131, RENDER_Y = 448, RENDER_W = 124, RENDER_
 
 static void render_select(unsigned mode)
 {
-    render_hint = syscall(DDOS_UI_RENDER, mode) == 0 ? 0 : "CPU acceleration is unavailable.";
+    render_hint = syscall(NtDesktopRenderer, mode) == 0 ? 0 : "CPU acceleration is unavailable.";
 }
 
 static void memory_text(char *out, unsigned size, uint32_t kib)
@@ -124,7 +124,7 @@ static void set_font(const char *path)
     GrDestroyFont(test);
     char name[DDOS_FONT_PATH] = {0};
     strcpy(name, path);
-    font_hint = syscall(DDOS_UI_FONT, name, 1) == 0 ? "Font applied to the desktop." : "Font change failed.";
+    font_hint = syscall(NtDesktopFont, name, 1) == 0 ? "Font applied to the desktop." : "Font change failed.";
 }
 
 static void font_key(unsigned key)
@@ -248,7 +248,7 @@ int main(int argc, char **argv)
                 (x - RENDER_X) % RENDER_STEP < RENDER_W)
                 render_select(DDOS_RENDER_AUTO + (x - RENDER_X) / RENDER_STEP);
             if (next != desk_scale && next >= DDOS_SCALE_MIN && next <= DDOS_SCALE_MAX)
-                syscall(DDOS_UI_SCALE, next);
+                syscall(NtDesktopScale, next);
         } else if (!manager && event.type == GR_EVENT_TYPE_KEY_DOWN) {
             unsigned key = event.keystroke.ch;
             if (font_edit) {
@@ -264,7 +264,7 @@ int main(int argc, char **argv)
                 if (key >= '1' && key <= '3')
                     render_select(DDOS_RENDER_AUTO + key - '1');
                 if (next != desk_scale && next >= DDOS_SCALE_MIN && next <= DDOS_SCALE_MAX)
-                    syscall(DDOS_UI_SCALE, next);
+                    syscall(NtDesktopScale, next);
             }
         } else if (manager && event.type == GR_EVENT_TYPE_KEY_DOWN &&
             (event.keystroke.ch == MWKEY_PAGEUP || event.keystroke.ch == MWKEY_PAGEDOWN)) {
@@ -279,7 +279,7 @@ int main(int argc, char **argv)
         if (rescaled)
             desk_resize(window, WIDTH, height);
         struct ddos_desktop_status status;
-        if (syscall(DDOS_GET_STATUS, &status) < 0) {
+        if (syscall(NtGetDesktopStatus, &status) < 0) {
             GrDdosFrame(GR_TRUE);
             desk_panel(window, gc, WIDTH, height);
             desk_text(window, gc, 24, 25, "System information unavailable", DESK_ERROR);
@@ -287,7 +287,7 @@ int main(int argc, char **argv)
             status.uptime_seconds = 0;
             struct ddos_graphics_status graphics = {0};
             if (!manager)
-                syscall(DDOS_GET_GRAPHICS, &graphics);
+                syscall(NtGetGraphicsStatus, &graphics);
             bool changed = manager ? memcmp(&status, &previous, sizeof(status)) != 0
                                    : memcmp(&graphics, &previous_graphics, sizeof(graphics)) != 0;
             if (!rescaled && event.type == GR_EVENT_TYPE_TIMER && !changed)

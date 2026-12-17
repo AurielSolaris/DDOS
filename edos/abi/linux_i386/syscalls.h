@@ -3,9 +3,7 @@
 
 #include "kernel/task/context.h"
 
-int linux_i386_call(struct process *p);
-
-bool linux_i386_exit(const struct native_frame *frame, unsigned *status);
-bool linux_i386_restart(struct process *task);
+unsigned linux_i386_translate(unsigned number);
+int linux_socketcall(struct process *p, unsigned op, unsigned address);
 
 #endif
