@@ -20,6 +20,15 @@ Bare port flags select a subset. Runit pulls in BusyBox, Lua brings luac, and cf
 
 Use `--all --wifi current` for [the connected host profile](10-wifi.md). To keep the full system disk while experimenting, give each build its own `--system-image` path. Firmware artifacts are still shared.
 
+## Build MiniSkia separately
+
+Use `python tools/build_miniskia.py` for just the freestanding i386 archive
+and its license bundle. Clang and llvm-ar suffice. The opt-in
+`python build.py --miniskia` also builds the normal distribution. The
+archive stays outside the system image and is independent of port selection.
+See the [renderer guide](../../ddos/graphics/miniskia/README.md) for a C
+example and [host and guest tests](24-testing.md#miniskia-in-edos).
+
 ## Source files
 
 [`build.py`](../../build.py) · [`tools/build_features.py`](../../tools/build_features.py) · [`tools/build_common.py`](../../tools/build_common.py) · [`tools/setup-references.sh`](../../tools/setup-references.sh)

@@ -115,10 +115,13 @@ void *memcpy(void *to, const void *from, size_t count)
 
 void *memmove(void *to, const void *from, size_t count)
 {
-    if ((uintptr_t)to < (uintptr_t)from)
-        return memcpy(to, from, count);
     unsigned char *dest = to;
     const unsigned char *source = from;
+    if ((uintptr_t)to < (uintptr_t)from) {
+        for (size_t i = 0; i < count; ++i)
+            dest[i] = source[i];
+        return to;
+    }
     while (count) {
         --count;
         dest[count] = source[count];
@@ -132,4 +135,13 @@ void *memset(void *to, int value, size_t count)
     for (size_t i = 0; i < count; ++i)
         dest[i] = value;
     return to;
+}
+
+int memcmp(const void *a, const void *b, size_t count)
+{
+    const unsigned char *left = a, *right = b;
+    for (size_t i = 0; i < count; ++i)
+        if (left[i] != right[i])
+            return (int)left[i] - right[i];
+    return 0;
 }

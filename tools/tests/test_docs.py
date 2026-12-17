@@ -15,7 +15,8 @@ def headings(page):
 
 class DocumentationTests(unittest.TestCase):
     def test_links(self):
-        for page in [ROOT / "README.md", *DOCS.rglob("*.md")]:
+        renderer = ROOT / "ddos/graphics/miniskia"
+        for page in [ROOT / "README.md", *DOCS.rglob("*.md"), *renderer.glob("*.md")]:
             for link in re.findall(r"\]\(([^)]+)\)", page.read_text()):
                 url = urlsplit(link)
                 if url.scheme or url.netloc:

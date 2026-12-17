@@ -7,7 +7,7 @@ import shutil
 
 from tools import build_features, wifi
 from tools.build_common import (
-    BIOS_IMAGE, BUILD, EFI_PATH, I386_FLAGS, REQUIRED_TOOLS, ROOT, SYSTEM_IMAGE, run,
+    BIOS_IMAGE, BUILD, EFI_PATH, REQUIRED_TOOLS, ROOT, SDK_FLAGS, SDK_SOURCES, SYSTEM_IMAGE, run,
 )
 from tools.build_edos import build_edos
 from tools.disk_image import create_data_if_missing, data_image_format, data_image_path, virtual_size
@@ -17,18 +17,21 @@ from tools.system_image import build_system
 
 
 def build_native_app(source):
-    flags = (*I386_FLAGS, "-Iddos/sdk/include", "-Iedos/include",
-             "-ffunction-sections", "-fdata-sections")
+    sdk_objects = []
+    for file in SDK_SOURCES:
+        obj = f"build/user-{Path(file).stem}.o"
+        run("clang", *SDK_FLAGS, "-c", f"ddos/sdk/{file}", "-o", obj)
+        sdk_objects.append(obj)
     run("nasm", "-f", "elf32", "ddos/sdk/crt.asm", "-o", "build/user-crt.o")
-    for name, path in (("libc", "ddos/sdk/libc.c"), ("process-status", "ddos/sdk/process_status.c"), ("app", source)):
-        run("clang", *flags, "-c", path, "-o", f"build/user-{name}.o")
+    for name, path in (("process-status", "ddos/sdk/process_status.c"), ("app", source)):
+        run("clang", *SDK_FLAGS, "-c", path, "-o", f"build/user-{name}.o")
     run("ld.lld", "-m", "elf_i386", "--gc-sections", "--strip-all", "-T", "ddos/sdk/link.ld",
-        "build/user-crt.o", "build/user-libc.o", "build/user-process-status.o",
+        "build/user-crt.o", *sdk_objects, "build/user-process-status.o",
         "build/user-app.o", "-o", "build/DDOSAPP.ELF")
     for name in ("doas", "net"):
-        run("clang", *flags, "-c", f"ddos/programs/{name}.c", "-o", f"build/user-{name}.o")
+        run("clang", *SDK_FLAGS, "-c", f"ddos/programs/{name}.c", "-o", f"build/user-{name}.o")
         run("ld.lld", "-m", "elf_i386", "-T", "ddos/sdk/link.ld", "--gc-sections", "--strip-all",
-            "build/user-crt.o", "build/user-libc.o", f"build/user-{name}.o", "-o", f"build/{name}")
+            "build/user-crt.o", *sdk_objects, f"build/user-{name}.o", "-o", f"build/{name}")
     return BUILD / "DDOSAPP.ELF"
 
 
@@ -106,6 +109,9 @@ def main():
     BUILD.mkdir(exist_ok=True)
     args.system_image.parent.mkdir(parents=True, exist_ok=True)
     try:
+        if args.miniskia:
+            from tools import build_miniskia
+            build_miniskia.build()
         ports = build_features.resolve(args)
         native_app = build_native_app(args.app.resolve())
         build_edos()

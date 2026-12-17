@@ -19,6 +19,10 @@ C_FLAGS = (
 REQUIRED_TOOLS = ("nasm", "clang", "ld.lld", "lld-link", "llvm-objcopy")
 I386_FLAGS = ("--target=i386-none-elf", "-m32", "-march=i386", "-fno-pic", *C_FLAGS)
 
+SDK_SOURCES = ("libc.c", "heap.c", "math.c")
+SDK_FLAGS = (*I386_FLAGS, "-Iddos/sdk/include", "-Iedos/include",
+             "-ffunction-sections", "-fdata-sections")
+
 
 def run(*command):
     tool = shutil.which(command[0])

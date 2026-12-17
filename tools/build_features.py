@@ -20,6 +20,7 @@ REFERENCES = {"busybox": ("busybox",), "runit": ("runit",), "htop": ("htop",),
 def add_options(parser):
     parser.add_argument("--all", action="store_true", help="include every port and configure Wi-Fi")
     parser.add_argument("--desktop", action="store_true", help="include NanoWM and desktop apps")
+    parser.add_argument("--miniskia", action="store_true", help="also build the MiniSkia static archive")
     for name in PORTS:
         kind = "DIR" if name in DIRECTORIES else "FILE"
         parser.add_argument(f"--{name}", nargs="?", const=True, type=Path, metavar=kind,

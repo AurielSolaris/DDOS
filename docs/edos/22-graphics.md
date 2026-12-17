@@ -14,6 +14,11 @@ Nano-X can draw into a RAM shadow, then request presentation of a changed rectan
 
 Missing graphics can mean unavailable GOP, a size mismatch or missing desktop binaries. Tearing is a different issue. This path performs software copies without synchronized page flipping.
 
+MiniSkia can export opaque BGRX8 and RGBX8 rows into caller memory. No
+framebuffer mapping or presentation privilege is needed for this conversion.
+
+See the [MiniSkia memory and mapping audit](../../ddos/graphics/miniskia/DEPENDENCIES.md) for the proposed tile budget and presentation constraints.
+
 ## Source files
 
 [`edos/kernel/mm/user_memory.c`](../../edos/kernel/mm/user_memory.c) · [`edos/kernel/io/devices.c`](../../edos/kernel/io/devices.c) · [`src/arch/x86/domains.c`](../../src/arch/x86/domains.c) · [`ddos/desktop/present.c`](../../ddos/desktop/present.c)

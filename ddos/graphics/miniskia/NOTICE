@@ -1,0 +1,19 @@
+MiniSkia
+Copyright 2026 MiniSkia contributors
+
+Original MiniSkia code and documentation are licensed under the Apache
+License, Version 2.0. This includes the dedicated build and test scripts
+tools/build_miniskia.py and tools/tests/test_miniskia.py.
+
+MiniSkia includes modifications of portions of Google Skia, translated
+into scalar C with explicit byte layouts, checked bounds and ownership.
+The upstream portions retain the BSD 3-Clause terms in LICENSES/Skia.txt.
+See UPSTREAM.md for the source and modification record.
+
+Copyright (c) 2011 Google Inc. All rights reserved.
+Copyright 2006 The Android Open Source Project
+Copyright 2010 Google Inc.
+Copyright 2012 Google Inc.
+Copyright 2015 Google Inc.
+Copyright 2017 Google LLC
+Copyright 2023 Google LLC

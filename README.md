@@ -33,7 +33,7 @@ At the DDOS prompt try `PING -c 3 10.0.2.2`, `PING6 -c 1 fec0::2`,
 `HTTP example.com` or `LUA -e "print(6 * 7)"`. Use `HELP` for shell commands.
 
 [All chapters](#documentation-and-chapters) ·
-[Build features](#choosing-build-features) · [Networking](#networking-in-qemu) ·
+[Build features](#choosing-build-features) · [MiniSkia](#miniskia) · [Networking](#networking-in-qemu) ·
 [Ping options](#lua-ping-and-ping6) · [Wi-Fi](#wi-fi-in-qemu) ·
 [Lua](#lua) · [Syscall map](docs/edos/11-services.md#syscall-map) ·
 [Directory structure](#directory-structure) · [Tests](#qemu-smoke-checks)
@@ -158,6 +158,7 @@ Use `--wallpaper PATH` or `--file PATH` for your own assets.
 | `--cfdisk [FILE]` and `--auto-part [FILE]` | Disk tools. Bare `--cfdisk` requests both. |
 | `--dosvm [FILE]` | COM and MZ emulator |
 | `--htop [FILE]` | Process monitor |
+| `--miniskia` | Build the optional i386 static renderer archive alongside the system images. |
 | `--app PATH` | Replace the native demo source |
 | `--file PATH` | Add a file to `B:/bin`. Repeat for multiple files. |
 | `--wallpaper PATH` | Convert a desktop wallpaper using Pillow |
@@ -427,6 +428,30 @@ write only the selected unmounted physical disk and cannot fork or exec.
 The system disk and mounted volumes are protected. Ring 2 can inspect
 physical disks and run cfdisk on regular disk-image files it can write.
 
+## MiniSkia
+
+[MiniSkia](ddos/graphics/miniskia/README.md) is an independent scalar C11
+renderer for offscreen memory. Phase 1 provides checked surfaces, clipping,
+premultiplied color, copying, source-over blending and opaque output conversion.
+Phase 2 adds filled and stroked rectangles, rounded rectangles, circles,
+ellipses and round-capped lines with optional 4×4 antialiasing.
+
+```sh
+python tools/build_miniskia.py --test --scalar
+python tools/build_miniskia.py --bench
+```
+
+The first command builds `build/libminiskia.a`, runs host pixel tests and
+links two i386 test programs. See the [guest checks](docs/ddos/24-testing.md#miniskia-in-edos)
+to run both in QEMU. The archive requires no glibc, musl, upstream Skia
+checkout or desktop renderer. Host tests use the host compiler and runtime.
+Use `python build.py --miniskia` to build the archive alongside DDOS. It
+stays separate from Nano-X and NanoWM and is never installed automatically.
+
+[Public C API](ddos/graphics/miniskia/API.md) ·
+[Memory limits](ddos/graphics/miniskia/DEPENDENCIES.md) ·
+[Source and licensing](ddos/graphics/miniskia/UPSTREAM.md)
+
 ## Native C runtime
 
 Run `RUN` in the DDOS shell to start the default C demo as Ring 2 code.
@@ -443,6 +468,8 @@ services through the [compatibility table](edos/abi/linux_i386/syscalls.c).
 `EDX`, `ESI`, `EDI`, and `EBP`. Errors are negative errno values.
 The C library covers file I/O, vector reads and writes, seek, heap and anonymous
 memory mapping, TLS setup, and basic memory and string routines.
+The [SDK memory and math reference](docs/ddos/06-sdk.md#native-memory-and-math)
+covers the single-threaded heap, checked array resizing and binary32 math.
 
 | Interface | Implemented behavior |
 | --- | --- |
@@ -944,6 +971,7 @@ DDOS/
 │   └── kernel/                Bootstrap shell, console and DOS file services
 ├── ddos/
 │   ├── desktop/               Nano-X integration and desktop applications
+│   ├── graphics/miniskia/     Independent C11 pixel and shape renderer
 │   ├── ports/                 Port recipes, patches and shared build helpers
 │   │   └── lua/               Lua 5.5.1 build, interpreter patch and edos_net.c
 │   ├── programs/              ping.lua, net.c, doas, dosvm, auto-part and demo
@@ -1077,6 +1105,9 @@ filename so the destination is available.
 | Toolchain and emulation | Python build and boot wrappers are DDOS code. Clang, LLD, NASM, QEMU, and EDK II/OVMF are external tools or firmware. |
 
 The repository's [MIT license](LICENSE) covers the DDOS project files as
-described there. Upstream projects retain their own licenses. Reference
+described there. The independent [MiniSkia renderer](ddos/graphics/miniskia/README.md)
+uses [Apache 2.0](ddos/graphics/miniskia/LICENSE) for original work and retains
+[Skia's BSD terms](ddos/graphics/miniskia/LICENSES/Skia.txt) for adapted portions.
+Upstream projects retain their own licenses. Reference
 checkouts in `.ref/` and generated binaries and images in `build/` are
 excluded from Git.

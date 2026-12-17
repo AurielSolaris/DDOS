@@ -4,9 +4,38 @@ Run host checks from the repository root. The Lua harness supplies simulated rep
 
 ```sh
 python -m unittest tools.tests.test_docs tools.tests.test_build_features tools.tests.test_wifi
+python -m unittest tools.tests.test_sdk_libc tools.tests.test_miniskia
+python tools/build_miniskia.py --test
 python tools/tests/syscall_map.py
 lua tools/tests/ping.lua
 ```
+
+## MiniSkia in EDOS
+
+The host test command above also links two freestanding ELF32 programs.
+The following commands install both under short names on a test image.
+
+```sh
+cp build/miniskia/i386/smoke.elf build/msbase
+cp build/miniskia/i386/raster_smoke.elf build/mscheck
+python build.py --file build/msbase --file build/mscheck --system-image build/ms-test.ext2
+python boot.py --system-image build/ms-test.ext2
+```
+
+At the DDOS prompt, run each command separately.
+
+```text
+RUN /bin/msbase
+RUN /bin/mscheck
+```
+
+Expect `Native exit 0` twice. The compact test wraps a small caller buffer,
+clears it and checks premultiplication. The normal executable tests native
+math and 64 allocate, draw, verify and free cycles using 128 × 64 tiles.
+A return of 1 indicates math failure in the normal program, 2 indicates
+allocation failure and 3 indicates a raster mismatch. Neither program opens
+a display. See the [pixel fixtures](../../ddos/graphics/miniskia/tests/raster.c)
+and [memory contract](../../ddos/graphics/miniskia/API.md).
 
 ## Exercise the guest
 

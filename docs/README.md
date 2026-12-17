@@ -14,6 +14,7 @@ Start with the observable behavior on the left. Follow the links across a row to
 | Save a document | [Notepad](ddos/20-files.md) | [VFS](edos/14-vfs.md), [ext2](edos/16-ext2.md), [block devices](edos/15-block.md) |
 | Ping a hostname | [Lua ping](ddos/12-ping.md) | [Ethernet and DNS](edos/19-ethernet.md), [echo](edos/20-echo.md) |
 | Fetch a web page | [HTTP client](ddos/13-http.md) | [TCP](edos/21-tcp.md) |
+| Render into memory | [MiniSkia C API](../ddos/graphics/miniskia/API.md), [guest checks](ddos/24-testing.md#miniskia-in-edos) | [Task memory](edos/07-memory.md), [native SDK](ddos/06-sdk.md#native-memory-and-math) |
 | Open a desktop window | [NanoWM](ddos/16-desktop.md), [drawing](ddos/17-presentation.md) | [Local IPC](edos/13-ipc.md), [framebuffer](edos/22-graphics.md) |
 | Run a COM binary | [Assemble a DOS example](ddos/14-dos.md) | [DOS interrupt services](edos/25-dos.md) |
 

@@ -35,4 +35,19 @@ void *memcpy(void *to, const void *from, size_t count);
 void *memmove(void *to, const void *from, size_t count);
 void *memset(void *to, int value, size_t count);
 
+int memcmp(const void *a, const void *b, size_t count);
+
+void *malloc(size_t size);
+void *calloc(size_t count, size_t size);
+void *realloc(void *ptr, size_t size);
+void *reallocarray(void *ptr, size_t count, size_t size);
+void free(void *ptr);
+
+float fabsf(float x);
+float floorf(float x);
+float ceilf(float x);
+float sqrtf(float x);
+float sinf(float radians);
+float cosf(float radians);
+
 #endif
