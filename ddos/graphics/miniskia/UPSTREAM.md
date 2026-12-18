@@ -61,7 +61,7 @@ and the listed paths when reviewing individual files.
 
 ## Phase 2 source ledger
 
-The same pin applies to [core/raster.c](core/raster.c). Local masks and
+The same pin applies to [raster/raster.c](raster/raster.c). Local masks and
 coverage samples are hand-derived in [tests/raster.c](tests/raster.c).
 
 | Pinned reference | Local decision |
@@ -78,18 +78,50 @@ Their path, stroker, fixed-point hairline and blitter dependencies are excluded.
 interpolates the Phase 1 result using 4×4 coverage. The scalar tests passed.
 The relevant 2006 Android and 2012 Google notices are retained.
 
+## Phase 3 source ledger
+
+[Path construction and filling](geometry/path.c) and [affine math](geometry/matrix.c)
+retain the 2015 Google and 2006 Android notices for the adapted portions.
+All links below use the same pinned revision.
+
+| Reference | Decision and local symbols |
+|---|---|
+| [SkPathBuilder.cpp lineTo, quadTo and cubicTo](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkPathBuilder.cpp#L181) | `append` records a verb and control points in one caller-owned command. Require an explicit initial move. Omit vector growth, shape classification and conic weights. |
+| [SkGeometry.cpp SkChopQuadAt](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkGeometry.cpp#L174) and [SkChopCubicAt](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkGeometry.cpp#L477) | `flatten` specializes midpoint interpolation with scalar point pairs and a bounded pending stack. The chord test and precision limits are local. |
+| [SkMatrix.cpp setSinCos](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkMatrix.cpp#L442) and [setConcat](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkMatrix.cpp#L617) | `ms_rotate` and `ms_concat` retain affine coefficient order and postmultiplication. Omit perspective, type caches and matrix dispatch. Range reduction and series are local. |
+| [SkEdgeBuilder.cpp buildPoly](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkEdgeBuilder.cpp#L229) and [SkScan_Path.cpp walk_edges](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkScan_Path.cpp#L119) | `build_edges` closes contours. `crossings` and `scan_tile` use signed winding or parity. Replace path iterators, sorted active lists and blitters with quantized edges, integer comparisons and per-tile winding changes. |
+| [SkRasterClip.cpp op](https://github.com/google/skia/blob/c496445d4864fd836466ae5d4be51ee259f7684d/src/core/SkRasterClip.cpp#L185) | Use as a reference for independent mask transformation and intersection. The local sample-by-sample intersection avoids SkRegion and AA clip storage. |
+
+The [path tests](tests/path.c) use analytic expectations and a local
+point-in-polygon reference. The host tests and i386 guest smoke check passed.
+No third-party math code, tables or Skia runtime facilities were added.
+
+## Phase 4 source ledger
+
+All references use the revision above. Original C glue follows Apache 2.0.
+Adaptations retain the BSD notices in each module and NOTICE.
+
+* [Porter-Duff](blend/porter_duff.c) adapts src/core/SkBlendMode.cpp
+  SkBlendMode_AsCoeff and src/opts/SkRasterPipeline_opts.h BLEND_MODE and
+  scale_1_float into ms_composite and ms_modulate. Keep twelve modes,
+  scalar byte weights and the Phase 1 over rule. Omit pipeline dispatch.
+* [Gradient sampling](paint/gradient.c) follows src/shaders/gradients/
+  SkLinearGradient.cpp pts_to_unit_matrix and SkRadialGradient.cpp
+  appendGradientStages via SkGradientBaseShader.cpp appendStages and the
+  gradient stage in src/opts/SkRasterPipeline_opts.h. Replace matrix stages
+  with projection and normalized distance, clamp stops and interpolate PM32.
+* [Images](paint/image.c) follows src/shaders/SkImageShader.cpp nearest
+  boundary bias and appendStages through save_xy and bilinear_setup in
+  src/opts/SkRasterPipeline_opts.h. map_axis and sample use bounded rational
+  coordinates with one final rounding. Omit codecs and tiling modes.
+* [Paint fixtures](tests/paint.c) use independent normalized blend equations
+  and hand-derived and rational sample values. Host and guest checks passed.
+
 ## Later audit entry points
 
 These are candidates only. Trace each selected symbol and its transitive
 dependencies again before translation.
 
-* Phase 3 — src/core/SkPath.cpp, src/core/SkGeometry.cpp, src/core/SkMatrix.cpp,
-  src/core/SkEdgeBuilder.cpp, src/core/SkScan_Path.cpp and src/core/SkRasterClip.cpp.
-  Bound edge storage and subdivision before adopting algorithms.
-* Phase 4 — src/shaders/gradients/SkLinearGradient.cpp and
-  src/shaders/gradients/SkRadialGradient.cpp through
-  src/shaders/gradients/SkGradientBaseShader.cpp. Inspect sampling stages in
-  src/opts/SkRasterPipeline_opts.h without importing the pipeline.
 * Phase 5 — src/ports/SkFontHost_FreeType.cpp and
   src/ports/SkFontHost_FreeType_common.cpp for glyph conventions. Call the
   existing FreeType C port directly.

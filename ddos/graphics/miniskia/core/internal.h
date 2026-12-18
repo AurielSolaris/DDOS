@@ -43,4 +43,46 @@ static inline unsigned over_channel(unsigned src, unsigned dst, unsigned scale)
     return value > 255 ? 255 : value;
 }
 
+static inline int overlaps(const void *a, size_t na, const void *b, size_t nb)
+{
+    uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
+    return x <= y ? y - x < na : x - y < nb;
+}
+
+static inline int valid_op(ms_op op)
+{
+    return (unsigned)op <= MS_XOR;
+}
+
+static inline ms_pm32 read_pm(const unsigned char *p)
+{
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+void ms_composite(unsigned char *dst, ms_pm32 src, ms_op op, unsigned hits);
+ms_pm32 ms_modulate(ms_pm32 src, uint8_t opacity);
+ms_status ms_check_paint(const ms_paint *paint, const ms_surface *dst, size_t bytes,
+                         const void *work, size_t scratch);
+ms_pm32 ms_sample_paint(const ms_paint *paint, int x, int y);
+
+static inline void shade(unsigned char *d, ms_pm32 color, ms_style style, int x, int y, unsigned hits)
+{
+    if (style.paint)
+        color = ms_sample_paint(style.paint, x, y);
+    ms_composite(d, color, style.op, hits);
+}
+
+static inline int valid_point(ms_point p)
+{
+    return p.x >= -MS_COORD_LIMIT && p.x <= MS_COORD_LIMIT &&
+           p.y >= -MS_COORD_LIMIT && p.y <= MS_COORD_LIMIT;
+}
+
+static inline int valid_matrix(ms_matrix m)
+{
+    return m.a >= -65536 && m.a <= 65536 && m.b >= -65536 && m.b <= 65536 &&
+           m.c >= -65536 && m.c <= 65536 && m.d >= -65536 && m.d <= 65536 &&
+           m.tx >= -65536 && m.tx <= 65536 && m.ty >= -65536 && m.ty <= 65536;
+}
+
 #endif

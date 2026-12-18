@@ -7,7 +7,7 @@
 enum { N = 8, PITCH = 35 };
 static unsigned char storage[2 + PITCH * N];
 static ms_surface dst;
-static const ms_style white = {0xffffffff, MS_SRC, 0, 0};
+static const ms_style white = {0xffffffff, MS_SRC, 0, 0, NULL};
 
 static unsigned alpha(int x, int y) { return dst.pixels[y * PITCH + x * 4 + 3]; }
 
@@ -136,7 +136,7 @@ static void coverage(void)
 
 static void boundaries(void)
 {
-    ms_style style = {0x80204060, MS_SRC_OVER, 0, 1};
+    ms_style style = {0x80204060, MS_SRC_OVER, 0, 1, NULL};
     assert(ms_draw_rect(&dst, (ms_rect){0, 0, 3, N}, style, NULL) == MS_OK);
     assert(ms_draw_rect(&dst, (ms_rect){3, 0, N, N}, style, NULL) == MS_OK);
     for (int y = 0; y < N; ++y)

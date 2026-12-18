@@ -434,7 +434,13 @@ physical disks and run cfdisk on regular disk-image files it can write.
 renderer for offscreen memory. Phase 1 provides checked surfaces, clipping,
 premultiplied color, copying, source-over blending and opaque output conversion.
 Phase 2 adds filled and stroked rectangles, rounded rectangles, circles,
-ellipses and round-capped lines with optional 4×4 antialiasing.
+ellipses and round-capped lines with optional 4×4 antialiasing. Phase 3
+adds [Bézier paths and affine transforms](ddos/graphics/miniskia/API.md#phase-3-paths-and-affine-transforms),
+even-odd and nonzero fills, and per-draw path clipping. Phase 4 adds
+[paints and images](ddos/graphics/miniskia/API.md#phase-4-paints-and-images),
+opacity, twelve Porter-Duff modes and nearest or bilinear scaling.
+EDOS builds use i386. An experimental x86_64 library can be checked
+alongside it with `python tools/build_miniskia.py --arch all --test`.
 
 ```sh
 python tools/build_miniskia.py --test --scalar

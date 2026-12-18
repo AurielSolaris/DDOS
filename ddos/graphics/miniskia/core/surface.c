@@ -10,12 +10,6 @@
  */
 #include "internal.h"
 
-static int overlaps(const void *a, size_t na, const void *b, size_t nb)
-{
-    uintptr_t x = (uintptr_t)a, y = (uintptr_t)b;
-    return x <= y ? y - x < na : x - y < nb;
-}
-
 ms_status ms_wrap(ms_surface *out, void *data, size_t bytes,
                   int32_t w, int32_t h, size_t stride)
 {
@@ -124,7 +118,7 @@ static int32_t clip_axis(int32_t *start, int32_t end, int32_t src_limit,
 ms_status ms_blit(ms_surface *dst, int32_t x, int32_t y,
                   const ms_surface *src, ms_rect area, ms_op op)
 {
-    if (op != MS_SRC && op != MS_SRC_OVER)
+    if (!valid_op(op))
         return MS_INVALID;
     size_t sn, dn;
     ms_status status = validate(src, &sn);
@@ -146,13 +140,16 @@ ms_status ms_blit(ms_surface *dst, int32_t x, int32_t y,
         if (op == MS_SRC) {
             for (int32_t i = 0; i < w * 4; ++i)
                 d[i] = s[i];
-        } else {
+        } else if (op == MS_SRC_OVER) {
+            /* Keep the original full-coverage byte loop for unscaled rows. */
             for (int32_t i = 0; i < w; ++i, s += 4, d += 4) {
                 unsigned scale = 256u - s[3];
-                for (int c = 0; c < 4; ++c) {
+                for (int c = 0; c < 4; ++c)
                     d[c] = over_channel(s[c], d[c], scale);
-                }
             }
+        } else {
+            for (int32_t i = 0; i < w; ++i, s += 4, d += 4)
+                ms_composite(d, read_pm(s), op, 16);
         }
     }
     return MS_OK;

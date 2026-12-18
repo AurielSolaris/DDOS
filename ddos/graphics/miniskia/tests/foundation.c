@@ -77,7 +77,7 @@ static void geometry(void)
     assert(!clip.left && !clip.top && !clip.right && !clip.bottom);
     assert(ms_clip(NULL, r, r) == MS_INVALID);
     assert(ms_blit(&s, 0, 0, &s, r, MS_SRC) == MS_ALIAS);
-    assert(ms_blit(&d, 0, 0, &s, r, 2) == MS_INVALID);
+    assert(ms_blit(&d, 0, 0, &s, r, 99) == MS_INVALID);
     int32_t edges[] = {INT32_MIN,-3,-1,0,1,2,3,INT32_MAX};
     for (unsigned i = 0; i < 8; ++i)
         for (unsigned j = 0; j < 8; ++j)

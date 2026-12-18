@@ -48,22 +48,14 @@ static int on_line(const segment *line, int64_t x, int64_t y)
     return cross >= -INT32_MAX && cross <= INT32_MAX && square(cross) <= radius2 * length2;
 }
 
-static void composite(unsigned char *d, ms_pm32 src, ms_op op, unsigned hits)
-{
-    unsigned scale = 256u - (src >> 24);
-    for (int i = 0; i < 4; ++i) {
-        unsigned value = (src >> (8 * i)) & 255;
-        if (op == MS_SRC_OVER) value = over_channel(value, d[i], scale);
-        d[i] = hits == 16 ? value : (value * hits + d[i] * (16 - hits) + 8) >> 4;
-    }
-}
-
 static ms_status prepare(ms_surface *dst, ms_style style, const ms_rect *clip, ms_rect *area)
 {
     size_t bytes;
     ms_status status = validate(dst, &bytes);
     if (status != MS_OK) return status;
-    if (style.op != MS_SRC && style.op != MS_SRC_OVER) return MS_INVALID;
+    if (!valid_op(style.op)) return MS_INVALID;
+    status = ms_check_paint(style.paint, dst, bytes, NULL, 0);
+    if (status != MS_OK) return status;
     if (style.width < 0 || style.width > MS_MAX_STROKE) return MS_RANGE;
     *area = (ms_rect){0, 0, dst->width, dst->height};
     if (clip) return ms_clip(area, *area, *clip);
@@ -98,7 +90,7 @@ static void raster(ms_surface *dst, ms_rect area, ms_style style, const box *out
                         hits += contains(outer, u, v) && (!inner || !contains(inner, u, v));
                 }
             }
-            if (hits) composite(d, src, style.op, style.antialias ? hits : 16);
+            if (hits) shade(d, src, style, x, y, style.antialias ? hits : 16);
         }
     }
 }

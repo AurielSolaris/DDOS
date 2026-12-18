@@ -13,7 +13,7 @@ libm, Skia, FreeType or Nano-X.
 | Integer and size types | Clang freestanding C11, tools/build_common.py, build.py build_native_app | Use stdint.h and stddef.h. Avoid variable 64-bit division and inspect i386 objects for runtime helpers. |
 | memcpy, memset, memmove, memcmp | ddos/sdk/include/ddos.h and ddos/sdk/libc.c | Native byte operations. The renderer has no unresolved memory symbols. |
 | malloc, free, calloc, realloc, reallocarray | ddos/sdk/heap.c | Native optional callbacks via EDOS mappings. The core owns no global allocator. See [SDK limits](../../../docs/ddos/06-sdk.md). |
-| fabsf, floorf, ceilf, sqrtf, sinf, cosf | ddos/sdk/math.c | Available to SDK callers. Current raster code uses only integer arithmetic. Guest smoke checks these helpers separately. |
+| fabsf, floorf, ceilf, sqrtf, sinf, cosf | ddos/sdk/math.c | Available to SDK callers. Phase 2 uses integer geometry. Phase 3 uses float coordinates and bounded degree reduction directly, with no libm calls. Guest smoke checks the SDK helpers separately. |
 | Font engine | ddos/ports/freetype/build.py selects TrueType, CFF, SFNT, smooth, raster and cache modules. ddos/ports/microwindows/prepare.py adjusts font_freetype2.c | Phase 5 must budget face and cache memory and verify static linkage separately. |
 
 The Phase 0 musl comparison used `nm -g --defined-only build/musl-sysroot/usr/lib/libc.a`.
@@ -47,15 +47,36 @@ Measure final PT_LOAD extents and allocation failures in the target process.
 
 Add pitch padding per row. Two tiles cost 64 KiB. The descriptor is
 28 bytes on i386 with four-byte pointers and size_t. Clear and blit require
-constant scratch. Local Clang -Os produced 2,491 bytes of i386 surface text and
-3,416 bytes of raster text with zero data and BSS. Linking the archive as
-one relocatable object leaves no undefined symbols. The compact surface
-test uses 2,707 bytes of text. The normal raster smoke ELF with native SDK
-uses 8,811 bytes of text and 8 bytes of BSS. Recheck with llvm-size after
-toolchain changes. The latter exceeds the compact code page.
+constant scratch. Local Clang -Os combined object text measured 15,217 bytes
+for i386 and 14,241 for experimental x86_64. Both had zero data and BSS.
+The compact smoke ELF used 3,234 bytes of text and the normal i386 test
+used 19,493 bytes plus 8 bytes of BSS. Paint and image operations allocate
+no heap storage. A full 64-stop array costs 512 caller bytes. Bilinear
+sampling uses double to preserve 36-bit weighted sums without i386 wide
+division helpers. These measurements depend on the toolchain.
+
 A 32 KiB owned tile plus a 16-byte heap header initially maps nine pages.
-The trailing space is available to other allocations. The guest test verifies
-repeated allocation and release, not peak application headroom.
+The trailing space is available to other allocations.
+
+### Path workspace
+
+Commands cost 28 bytes each on i386. Each scratch edge costs 16 bytes.
+A 32-command path and 128 edges use 2,944 bytes of caller memory. At the
+limits a shape and mask each with 1,024 commands and a shared 4,096-edge
+workspace need 120 KiB excluding descriptors and pixels. Use a normal ELF
+and size workspace explicitly. Avoid placing large arrays on the stack.
+
+The scan converter accumulates signed crossing counts over 64-pixel spans.
+Two 256-entry int16 arrays and 64 hit counters consume 1,088 bytes. A
+separate iterative curve stack holds up to twelve 36-byte entries. Neither
+structure scales with surface size. All edges are scanned for each span
+and sample row, so complex paths covering large surfaces can be expensive.
+No heap, recursion, full-size clip buffer or OS calls are needed for paths.
+
+Affine and curve code requires floating-point state preservation on i386.
+The guest test covers QEMU's default CPU. Older non-FXSR targets remain
+unverified. Rotation uses bounded degree reduction and short series so
+the core has no dependency on the SDK math implementation.
 
 Normal native applications run in ring 2. SDK int 0x80 services and translated
 Linux i386 calls share entry machinery. See src/arch/x86/domains.c,

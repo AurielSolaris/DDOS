@@ -33,7 +33,12 @@ Expect `Native exit 0` twice. The compact test wraps a small caller buffer,
 clears it and checks premultiplication. The normal executable tests native
 math and 64 allocate, draw, verify and free cycles using 128 × 64 tiles.
 A return of 1 indicates math failure in the normal program, 2 indicates
-allocation failure and 3 indicates a raster mismatch. Neither program opens
+allocation failure, 3 indicates a raster mismatch, 4 indicates a path
+failure and 5 indicates a paint or image failure. Use
+`python tools/build_miniskia.py --arch all --test` to check both ELF
+targets. Only the i386 programs run inside EDOS. The [path checks](../../ddos/graphics/miniskia/tests/path.c) include
+a separate host winding oracle. The guest fills a transformed curve through
+a second path and checks the resulting pixels. Neither program opens
 a display. See the [pixel fixtures](../../ddos/graphics/miniskia/tests/raster.c)
 and [memory contract](../../ddos/graphics/miniskia/API.md).
 

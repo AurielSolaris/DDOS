@@ -48,6 +48,29 @@ class MiniSkiaTests(unittest.TestCase):
                             self.assertTrue(path.is_relative_to(ms.SOURCE), path)
 
     @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-ar"), "requires LLVM")
+    def test_independent_archives(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.multiple(ms, BUILD=root, WORK=root / "work"):
+                narrow = ms.build()
+                saved = narrow.read_bytes()
+                timestamp = narrow.stat().st_mtime_ns
+                wide = ms.build("x86_64")
+                self.assertNotEqual(narrow, wide)
+                self.assertEqual(narrow.read_bytes(), saved)
+                self.assertEqual(narrow.stat().st_mtime_ns, timestamp)
+                for archive, elf_class, machine in ((narrow, 1, 3), (wide, 2, 62)):
+                    members = subprocess.check_output(["llvm-ar", "t", archive], text=True).splitlines()
+                    self.assertCountEqual(members, [p.with_suffix(".o").name for p in ms.sources()])
+                    for name in members:
+                        obj = subprocess.check_output(["llvm-ar", "p", archive, name])
+                        self.assertEqual(obj[:5], b"\x7fELF" + bytes([elf_class]))
+                        self.assertEqual(int.from_bytes(obj[18:20], "little"), machine)
+                with patch.object(ms, "run", side_effect=AssertionError("cross-target rebuild")):
+                    ms.build("x86_64")
+                    ms.build()
+
+    @unittest.skipUnless(shutil.which("clang") and shutil.which("llvm-ar"), "requires LLVM")
     def test_incremental(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
